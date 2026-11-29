@@ -113,13 +113,15 @@ export async function recentPage(
 }
 
 /** Every folder, note and PDF in the snapshot: the same entries /tree lists, all levels at once. */
+/** Case-insensitive name order for every listing. One collator for the module: localeCompare with options builds one per call (salty R1: ~60x slower on 30k paths). */
+const byName = new Intl.Collator(undefined, { sensitivity: "base" }).compare;
+
 export function allPaths(snapshot: VaultSnapshot): DirectoryListing {
   // Each list sorted by path, case-insensitively, as DirectoryListing promises (the snapshot is in walk order).
-  const byPath = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
   return {
-    folders: [...snapshot.folders].sort(byPath),
-    files: snapshot.notes.map((n) => n.path).sort(byPath),
-    pdfs: snapshot.files.filter(isPdfPath).sort(byPath),
+    folders: [...snapshot.folders].sort(byName),
+    files: snapshot.notes.map((n) => n.path).sort(byName),
+    pdfs: snapshot.files.filter(isPdfPath).sort(byName),
   };
 }
 
@@ -142,7 +144,6 @@ export function listLevel(snapshot: VaultSnapshot, dir: string): DirectoryListin
     const slash = p.lastIndexOf("/");
     return slash === -1 ? "" : p.slice(0, slash);
   };
-  const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
   return {
     folders: snapshot.folders.filter((f) => parentOf(f) === level).sort(byName),
     files: snapshot.notes.map((n) => n.path).filter((p) => parentOf(p) === level).sort(byName),

@@ -10,6 +10,9 @@ import { ConflictError, GroupError, writeFileAtomic } from "./atomic-write";
 import { resolveVaultPath } from "./vault-path";
 import { readViewerState, writeViewerState } from "./viewer-state";
 
+/** Case-insensitive name order for /tree; one collator for the module (localeCompare with options builds one per call, salty R1). */
+const byName = new Intl.Collator(undefined, { sensitivity: "base" }).compare;
+
 export type VaultErrorKind = "invalid-path" | "not-found" | "conflict" | "too-large" | "io";
 
 /**
@@ -298,6 +301,5 @@ function listDirectory(vaultRoot: string, relativeDir: string): DirectoryListing
     else if (isFile && isNotePath(entry.name)) files.push(rel);
     else if (isFile && isPdfPath(entry.name)) pdfs.push(rel);
   }
-  const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
   return { folders: folders.sort(byName), files: files.sort(byName), pdfs: pdfs.sort(byName) };
 }
