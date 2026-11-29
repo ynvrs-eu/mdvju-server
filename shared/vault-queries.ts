@@ -112,10 +112,10 @@ export async function recentPage(
   return { results, nextCursor };
 }
 
-/** Every folder, note and PDF in the snapshot: the same entries /tree lists, all levels at once. */
 /** Case-insensitive name order for every listing. One collator for the module: localeCompare with options builds one per call (salty R1: ~60x slower on 30k paths). */
 const byName = new Intl.Collator(undefined, { sensitivity: "base" }).compare;
 
+/** Every folder, note and PDF in the snapshot: the same entries /tree lists, all levels at once. */
 export function allPaths(snapshot: VaultSnapshot): DirectoryListing {
   // Each list sorted by path, case-insensitively, as DirectoryListing promises (the snapshot is in walk order).
   return {
