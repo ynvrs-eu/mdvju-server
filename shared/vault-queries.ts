@@ -8,7 +8,7 @@
  */
 
 import type { DirectoryListing, RecentFile, RecentFilesPage } from "./api-types";
-import { normalizeVaultPath } from "./vault-path-rules";
+import { isPdfPath, normalizeVaultPath } from "./vault-path-rules";
 import type { IndexedNote, VaultSnapshot } from "./vault-snapshot";
 
 export const SEARCH_RESULTS_LIMIT = 30;
@@ -112,14 +112,14 @@ export async function recentPage(
   return { results, nextCursor };
 }
 
-/** Every folder and note in the snapshot: the same entries /tree lists, all levels at once. */
+/** Every folder, note and PDF in the snapshot: the same entries /tree lists, all levels at once. */
 export function allPaths(snapshot: VaultSnapshot): DirectoryListing {
-  return { folders: snapshot.folders, files: snapshot.notes.map((n) => n.path) };
+  return { folders: snapshot.folders, files: snapshot.notes.map((n) => n.path), pdfs: snapshot.files.filter(isPdfPath) };
 }
 
 /**
  * One folder level from the snapshot, as the backend's /tree lists it from
- * the disk: subfolders and notes directly inside `dir` ("" is the root),
+ * the disk: subfolders, notes and PDFs directly inside `dir` ("" is the root),
  * as vault-relative paths, each list sorted by name (case-insensitive).
  * Null if `dir` is refused by the path rules or isn't a folder in the
  * snapshot.
@@ -140,5 +140,6 @@ export function listLevel(snapshot: VaultSnapshot, dir: string): DirectoryListin
   return {
     folders: snapshot.folders.filter((f) => parentOf(f) === level).sort(byName),
     files: snapshot.notes.map((n) => n.path).filter((p) => parentOf(p) === level).sort(byName),
+    pdfs: snapshot.files.filter((p) => isPdfPath(p) && parentOf(p) === level).sort(byName),
   };
 }

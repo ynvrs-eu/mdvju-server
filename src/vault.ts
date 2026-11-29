@@ -4,7 +4,7 @@ import * as path from "path";
 import type { DirectoryListing, ViewerState } from "../shared/api-types";
 import { ATTACHMENT_MIME_TYPES } from "../shared/attachments";
 import { NOTE_TOO_LARGE_MESSAGE, noteTooLarge } from "../shared/note-size";
-import { isNotePath } from "../shared/vault-path-rules";
+import { isNotePath, isPdfPath } from "../shared/vault-path-rules";
 import { toggleFavourite } from "../shared/viewer-state";
 import { ConflictError, GroupError, writeFileAtomic } from "./atomic-write";
 import { resolveVaultPath } from "./vault-path";
@@ -278,6 +278,7 @@ function listDirectory(vaultRoot: string, relativeDir: string): DirectoryListing
   }
   const folders: string[] = [];
   const files: string[] = [];
+  const pdfs: string[] = [];
   for (const entry of entries) {
     if (entry.name.startsWith(".")) continue;
     const rel = path.join(dir, entry.name);
@@ -294,8 +295,9 @@ function listDirectory(vaultRoot: string, relativeDir: string): DirectoryListing
       isFile = st?.isFile() ?? false;
     }
     if (isDir) folders.push(rel);
-    else if (isFile && entry.name.toLowerCase().endsWith(".md")) files.push(rel);
+    else if (isFile && isNotePath(entry.name)) files.push(rel);
+    else if (isFile && isPdfPath(entry.name)) pdfs.push(rel);
   }
   const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
-  return { folders: folders.sort(byName), files: files.sort(byName) };
+  return { folders: folders.sort(byName), files: files.sort(byName), pdfs: pdfs.sort(byName) };
 }

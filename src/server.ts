@@ -470,7 +470,8 @@ export function createApp(config: AppConfig) {
     res.status(200).json({ results: searchNotes(await index.get(), q) } satisfies SearchResponse);
   }));
 
-  // One directory level for the file opener's folder browser -- loaded
+  // One directory level for the file opener's folder browser (subfolders,
+  // notes, and PDFs in `pdfs`) -- loaded
   // lazily as the user drills down, not one big nested tree. `path`
   // omitted (or empty) means the vault root. Dot-folders are hidden from
   // listings, and refused here too so they can't be browsed by name.
@@ -479,10 +480,11 @@ export function createApp(config: AppConfig) {
     res.status(200).json(vault.listDir(typeof dirParam === "string" ? dirParam : ""));
   });
 
-  // Every folder and note in the vault, for the file opener's browse-mode
-  // search: the app fetches this once and filters names
+  // Every folder, note and PDF in the vault, for the file opener's
+  // browse-mode search: the app fetches this once and filters names
   // locally as you type. Same entries /tree lists, just all levels at once:
-  // .md notes only, dot-entries and links out of the vault left out.
+  // .md notes and .pdf files only, dot-entries and links out of the vault
+  // left out.
   app.get("/paths", asyncRoute(async (_req: Request, res: Response) => {
     res.status(200).json(allPaths(await index.get()));
   }));

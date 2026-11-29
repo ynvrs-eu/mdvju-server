@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as path from "path";
-import { cleanVaultPath, isNotePath, normalizeVaultPath } from "../shared/vault-path-rules";
+import { cleanVaultPath, isNotePath, isPdfPath, normalizeVaultPath } from "../shared/vault-path-rules";
 import { resolveVaultPath } from "../src/vault-path";
 import { makeVault, type TestVault } from "./support";
 
@@ -112,5 +112,19 @@ describe("isNotePath", () => {
     ["A.md/pic.png", false],
   ] as const)("%s → %s", (p, expected) => {
     expect(isNotePath(p)).toBe(expected);
+  });
+});
+
+describe("isPdfPath", () => {
+  it.each([
+    ["Doc.pdf", true],
+    ["A/B/Doc.PDF", true],
+    ["Doc.Pdf", true],
+    ["Doc.pdf.md", false],
+    ["Doc", false],
+    ["pdf", false],
+    ["A.pdf/pic.png", false],
+  ] as const)("%s → %s", (p, expected) => {
+    expect(isPdfPath(p)).toBe(expected);
   });
 });

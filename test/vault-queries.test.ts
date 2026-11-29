@@ -71,7 +71,10 @@ describe("listLevel", () => {
         "c.MD": "upper-case extension",
         "image.png": "not a note",
         "notes.txt": "not a note",
+        "Manual.pdf": "a PDF",
+        "appendix.PDF": "upper-case extension",
         ".hidden.md": "dot file",
+        ".hidden.pdf": "dot file",
         ".obsidian/app.json": "{}",
         "Zeta/z.md": "z",
         "alpha/Beta/deep.md": "deep",
@@ -91,14 +94,15 @@ describe("listLevel", () => {
       for (const dir of ["", ...snap.folders]) expectSameAsTree(vault.root, snap, dir);
     });
 
-    it("pins the root listing: case-insensitive name order, notes only, no dot entries, the in-vault link, not the escape", () => {
+    it("pins the root listing: case-insensitive name order, notes and PDFs only, no dot entries, the in-vault link, not the escape", () => {
       expect(listLevel(snap, "")).toEqual({
         folders: ["alpha", "Bare", "Empty", "linked", "Zeta"],
         files: ["A.md", "b.md", "c.MD"],
+        pdfs: ["appendix.PDF", "Manual.pdf"],
       });
-      expect(listLevel(snap, "linked")).toEqual({ folders: [], files: ["linked/deep.md"] });
-      expect(listLevel(snap, "Zeta")).toEqual({ folders: [], files: ["Zeta/x-link.md", "Zeta/z.md"] });
-      expect(listLevel(snap, "Empty")).toEqual({ folders: [], files: [] });
+      expect(listLevel(snap, "linked")).toEqual({ folders: [], files: ["linked/deep.md"], pdfs: [] });
+      expect(listLevel(snap, "Zeta")).toEqual({ folders: [], files: ["Zeta/x-link.md", "Zeta/z.md"], pdfs: [] });
+      expect(listLevel(snap, "Empty")).toEqual({ folders: [], files: [], pdfs: [] });
     });
 
     it("refuses the escape symlink and dot folders, as /tree does", () => {
@@ -114,12 +118,12 @@ describe("listLevel", () => {
         { path: "Dir/one.md", mtimeMs: 1, aliases: [] },
         { path: "Dir/Sub/two.md", mtimeMs: 1, aliases: [] },
       ],
-      files: ["Top.md", "Dir/one.md", "Dir/Sub/two.md", "Dir/pic.png"],
+      files: ["Top.md", "Dir/one.md", "Dir/Sub/two.md", "Dir/pic.png", "Dir/doc.pdf"],
       folders: ["Dir", "Dir/Sub"],
     };
-    expect(listLevel(snap, "")).toEqual({ folders: ["Dir"], files: ["Top.md"] });
-    expect(listLevel(snap, "Dir")).toEqual({ folders: ["Dir/Sub"], files: ["Dir/one.md"] });
-    expect(listLevel(snap, "Dir/Sub")).toEqual({ folders: [], files: ["Dir/Sub/two.md"] });
+    expect(listLevel(snap, "")).toEqual({ folders: ["Dir"], files: ["Top.md"], pdfs: [] });
+    expect(listLevel(snap, "Dir")).toEqual({ folders: ["Dir/Sub"], files: ["Dir/one.md"], pdfs: ["Dir/doc.pdf"] });
+    expect(listLevel(snap, "Dir/Sub")).toEqual({ folders: [], files: ["Dir/Sub/two.md"], pdfs: [] });
     expect(listLevel(snap, "dir")).toBeNull(); // folder names are case-sensitive, as on the server's disk
     expect(listLevel(snap, "Nope")).toBeNull();
   });

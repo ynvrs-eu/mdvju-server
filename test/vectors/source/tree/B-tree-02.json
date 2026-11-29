@@ -1,6 +1,6 @@
 {
   "id": "B-tree-02",
-  "name": "the root: folders then markdown files, sorted, dot-entries and non-markdown left out",
+  "name": "the root: folders, then markdown files, then PDFs, each sorted, dot-entries and other files left out",
   "vault": {
     "files": {
       "zeta.md": "z",
@@ -9,7 +9,10 @@
       ".hidden.md": "h",
       ".obsidian/app.md": "o",
       "Projects/Plan.md": "p",
-      "Projects/Deep/Note.md": "n"
+      "Projects/Deep/Note.md": "n",
+      "Manual.pdf": "%PDF-1.4",
+      "appendix.PDF": "%PDF-1.4",
+      ".secret.pdf": "%PDF-1.4"
     },
     "folders": [
       "_ops"
@@ -26,6 +29,10 @@
         "files": [
           "Alpha.md",
           "zeta.md"
+        ],
+        "pdfs": [
+          "appendix.PDF",
+          "Manual.pdf"
         ]
       }
     },
@@ -40,6 +47,10 @@
         "files": [
           "Alpha.md",
           "zeta.md"
+        ],
+        "pdfs": [
+          "appendix.PDF",
+          "Manual.pdf"
         ]
       }
     }

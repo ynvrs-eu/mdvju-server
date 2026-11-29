@@ -16,6 +16,15 @@ export function isNotePath(p: string): boolean {
 }
 
 /**
+ * Whether a vault path names a PDF: it ends in ".pdf", in any case. The
+ * file opener lists these beside the notes (DirectoryListing.pdfs) and
+ * opens them in Quick Look; no other file that isn't a note is listed.
+ */
+export function isPdfPath(p: string): boolean {
+  return p.toLowerCase().endsWith(".pdf");
+}
+
+/**
  * `rel` without its leading `/` or `\` characters, so "/etc/passwd" is
  * vault-relative, not absolute. Null if any segment (split on `/` or `\`)
  * starts with "." -- dot-folders hold plugin config, API keys and .git,

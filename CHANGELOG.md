@@ -2,6 +2,12 @@
 
 What changed in each release of the mdvju server. Upgrading: see [docs/upgrade.md](docs/upgrade.md).
 
+## Unreleased
+
+### Added
+
+- PDFs in the vault show in the app's file browser and its name search, so a PDF that isn't embedded in any note can be opened too. Older apps don't see them and work as before.
+
 ## 1.1.0 (2026-11-23)
 
 ### Fixed

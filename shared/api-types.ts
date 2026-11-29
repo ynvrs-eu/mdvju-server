@@ -126,10 +126,18 @@ export interface ViewerState {
   favourites: string[];
 }
 
-/** Folders and notes for the file opener: one level (/tree) or the whole vault (/paths). Vault-relative paths, each list sorted. */
+/** Folders, notes and PDFs for the file opener: one level (/tree) or the whole vault (/paths). Vault-relative paths, each list sorted. */
 export interface DirectoryListing {
   folders: string[];
+  /** The notes (`.md`). */
   files: string[];
+  /**
+   * The PDFs (`.pdf`), which the opener lists after the notes and opens in
+   * Quick Look. An added field, so API_VERSION stays: an older app reads
+   * `folders` and `files` as before and never sees a PDF. Missing from an
+   * older backend (the app reads it as none).
+   */
+  pdfs?: string[];
   /**
    * The folder source only: this level may be missing
    * entries, because its folder couldn't be read yet (an iCloud folder still
