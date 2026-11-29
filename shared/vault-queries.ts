@@ -114,7 +114,13 @@ export async function recentPage(
 
 /** Every folder, note and PDF in the snapshot: the same entries /tree lists, all levels at once. */
 export function allPaths(snapshot: VaultSnapshot): DirectoryListing {
-  return { folders: snapshot.folders, files: snapshot.notes.map((n) => n.path), pdfs: snapshot.files.filter(isPdfPath) };
+  // Each list sorted by path, case-insensitively, as DirectoryListing promises (the snapshot is in walk order).
+  const byPath = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
+  return {
+    folders: [...snapshot.folders].sort(byPath),
+    files: snapshot.notes.map((n) => n.path).sort(byPath),
+    pdfs: snapshot.files.filter(isPdfPath).sort(byPath),
+  };
 }
 
 /**

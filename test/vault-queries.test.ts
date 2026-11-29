@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
-import { listLevel } from "../shared/vault-queries";
+import { allPaths, listLevel } from "../shared/vault-queries";
 import type { VaultSnapshot } from "../shared/vault-snapshot";
 import { createVaultIndex } from "../src/vault-index";
 import { openVault, VaultError } from "../src/vault";
@@ -126,5 +126,19 @@ describe("listLevel", () => {
     expect(listLevel(snap, "Dir/Sub")).toEqual({ folders: [], files: ["Dir/Sub/two.md"], pdfs: [] });
     expect(listLevel(snap, "dir")).toBeNull(); // folder names are case-sensitive, as on the server's disk
     expect(listLevel(snap, "Nope")).toBeNull();
+  });
+});
+
+describe("allPaths", () => {
+  it("sorts each list by path, case-insensitively, whatever the walk order", () => {
+    const snap = {
+      notes: [{ path: "b/Zeta.md" }, { path: "a.md" }, { path: "B/alpha.md" }],
+      files: ["z.pdf", "b/Zeta.md", "A.PDF", "img.png", "a.md"],
+      folders: ["b", "a", "B"],
+    } as unknown as VaultSnapshot;
+    const paths = allPaths(snap);
+    expect(paths.folders).toEqual(["a", "b", "B"]);
+    expect(paths.files).toEqual(["a.md", "b/Zeta.md", "B/alpha.md"].sort((x, y) => x.localeCompare(y, undefined, { sensitivity: "base" })));
+    expect(paths.pdfs).toEqual(["A.PDF", "z.pdf"]);
   });
 });
