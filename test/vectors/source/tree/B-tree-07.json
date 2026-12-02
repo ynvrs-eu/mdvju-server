@@ -1,0 +1,26 @@
+{
+  "id": "B-tree-07",
+  "name": "a folder holding only PDFs lists them, with no notes; other files stay out",
+  "vault": {
+    "files": {
+      "Scans/b.pdf": "%PDF-1.4",
+      "Scans/A.pdf": "%PDF-1.4",
+      "Scans/scan.png": "x",
+      "Scans/notes.txt": "x"
+    }
+  },
+  "steps": [
+    {
+      "op": "tree",
+      "path": "Scans",
+      "expected": {
+        "folders": [],
+        "files": [],
+        "pdfs": [
+          "Scans/A.pdf",
+          "Scans/b.pdf"
+        ]
+      }
+    }
+  ]
+}

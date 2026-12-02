@@ -8,7 +8,7 @@
  */
 
 import type { DirectoryListing, RecentFile, RecentFilesPage } from "./api-types";
-import { normalizeVaultPath } from "./vault-path-rules";
+import { isPdfPath, normalizeVaultPath } from "./vault-path-rules";
 import type { IndexedNote, VaultSnapshot } from "./vault-snapshot";
 
 export const SEARCH_RESULTS_LIMIT = 30;
@@ -112,14 +112,22 @@ export async function recentPage(
   return { results, nextCursor };
 }
 
-/** Every folder and note in the snapshot: the same entries /tree lists, all levels at once. */
+/** Case-insensitive name order for every listing. One collator for the module: localeCompare with options builds one per call (about 60 times slower on 30k paths). */
+const byName = new Intl.Collator(undefined, { sensitivity: "base" }).compare;
+
+/** Every folder, note and PDF in the snapshot: the same entries /tree lists, all levels at once. */
 export function allPaths(snapshot: VaultSnapshot): DirectoryListing {
-  return { folders: snapshot.folders, files: snapshot.notes.map((n) => n.path) };
+  // Each list sorted by path, case-insensitively, as DirectoryListing promises (the snapshot is in walk order).
+  return {
+    folders: [...snapshot.folders].sort(byName),
+    files: snapshot.notes.map((n) => n.path).sort(byName),
+    pdfs: snapshot.files.filter(isPdfPath).sort(byName),
+  };
 }
 
 /**
  * One folder level from the snapshot, as the backend's /tree lists it from
- * the disk: subfolders and notes directly inside `dir` ("" is the root),
+ * the disk: subfolders, notes and PDFs directly inside `dir` ("" is the root),
  * as vault-relative paths, each list sorted by name (case-insensitive).
  * Null if `dir` is refused by the path rules or isn't a folder in the
  * snapshot.
@@ -136,9 +144,9 @@ export function listLevel(snapshot: VaultSnapshot, dir: string): DirectoryListin
     const slash = p.lastIndexOf("/");
     return slash === -1 ? "" : p.slice(0, slash);
   };
-  const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
   return {
     folders: snapshot.folders.filter((f) => parentOf(f) === level).sort(byName),
     files: snapshot.notes.map((n) => n.path).filter((p) => parentOf(p) === level).sort(byName),
+    pdfs: snapshot.files.filter((p) => isPdfPath(p) && parentOf(p) === level).sort(byName),
   };
 }

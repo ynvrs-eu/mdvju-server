@@ -1,6 +1,6 @@
 {
   "id": "B-paths-01",
-  "name": "every folder and note at every level, as the tree lists them: no non-markdown files or dot-entries",
+  "name": "every folder, note and PDF at every level, as the tree lists them: no other files or dot-entries",
   "vault": {
     "files": {
       "Home.md": "x",
@@ -8,7 +8,10 @@
       "Projects/Deep/Note.md": "x",
       "Attachments/pic.png": "x",
       ".obsidian/app.md": "x",
-      "Projects/.hidden.md": "x"
+      "Projects/.hidden.md": "x",
+      "Attachments/manual.pdf": "%PDF-1.4",
+      "Projects/Spec.PDF": "%PDF-1.4",
+      ".obsidian/hidden.pdf": "%PDF-1.4"
     },
     "folders": [
       "Empty"
@@ -28,6 +31,10 @@
           "Home.md",
           "Projects/Deep/Note.md",
           "Projects/Plan.md"
+        ],
+        "pdfs": [
+          "Attachments/manual.pdf",
+          "Projects/Spec.PDF"
         ]
       }
     }

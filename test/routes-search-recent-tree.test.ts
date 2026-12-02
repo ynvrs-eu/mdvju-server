@@ -153,6 +153,7 @@ describe("paths", () => {
     expect(res.body).toEqual({
       folders: ["Linked", "Real"],
       files: ["Alias Note.md", "Linked/Target Note.md", "Real/Target Note.md"],
+      pdfs: [],
     });
   });
 });
