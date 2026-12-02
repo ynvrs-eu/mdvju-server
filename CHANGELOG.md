@@ -2,11 +2,16 @@
 
 What changed in each release of the mdvju server. Upgrading: see [docs/upgrade.md](docs/upgrade.md).
 
-## Unreleased
+## 1.1.1 (2026-12-02)
 
 ### Added
 
 - PDFs in the vault show in the app's file browser and its name search, so a PDF that isn't embedded in any note can be opened too. Older apps don't see them and work as before.
+- Browsing a very large vault no longer holds the server up while it sorts the list.
+
+### Changed
+
+- The code in `shared/` (what the server and the mdvju app both use) is now under the MIT licence. The rest of the server stays AGPL-3.0.
 
 ## 1.1.0 (2026-11-23)
 
