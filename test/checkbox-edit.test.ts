@@ -31,6 +31,16 @@ describe("toggleCheckboxInContent", () => {
     expect(toggleCheckboxInContent(raw, 2, true, "- [ ] a\r")).toEqual({ ok: true, content: "# T\r\n- [x] a\r\n- [ ] b\r\n" });
   });
 
+  it("ticks a task in a callout, one `>` deep, changing only its state character", () => {
+    const raw = "> [!todo] Steps\n> - [ ] a\n>   - [x] b\n";
+    expect(toggleCheckboxInContent(raw, 2, true, "> - [ ] a")).toEqual({ ok: true, content: "> [!todo] Steps\n> - [x] a\n>   - [x] b\n" });
+    expect(toggleCheckboxInContent(raw, 3, false, ">   - [x] b")).toEqual({ ok: true, content: "> [!todo] Steps\n> - [ ] a\n>   - [ ] b\n" });
+  });
+
+  it("refuses a task two quotes deep: not-a-task", () => {
+    expect(toggleCheckboxInContent("> > - [ ] a", 1, true, "> > - [ ] a")).toEqual({ ok: false, reason: "not-a-task" });
+  });
+
   it("refuses a line that isn't a task: not-a-task", () => {
     expect(toggleCheckboxInContent("# T\n- [ ] a", 1, true, "# T")).toEqual({ ok: false, reason: "not-a-task" });
   });

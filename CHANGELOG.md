@@ -2,6 +2,12 @@
 
 What changed in each release of the mdvju server. Upgrading: see [docs/upgrade.md](docs/upgrade.md).
 
+## Unreleased
+
+### Added
+
+- A task inside a callout (`> - [ ] text`) can be ticked from the app. Older apps don't offer it and work as before; a new app on an older server gets "the note changed" when ticking one.
+
 ## 1.1.1 (2026-12-02)
 
 ### Added
