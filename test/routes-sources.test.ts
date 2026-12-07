@@ -182,7 +182,7 @@ describe("links stay within their source", () => {
     v.put("Work alias.md", "---\naliases: [Shared]\n---\n# w\n", work.root);
   });
 
-  it("salty's case: [[Index]] from a note in Work is Work's Index, from the vault the vault's", async () => {
+  it("[[Index]] from a note in Work is Work's Index, from the vault the vault's", async () => {
     expect(await resolve("Index", "Work/A.md")).toBe("Work/Index.md");
     expect(await resolve("Index", "Home.md")).toBe("Index.md");
     expect(await resolve("Index")).toBe("Index.md"); // no note: every source, as before
