@@ -257,6 +257,33 @@ To restore, unpack it into the checkout and check it's still owned by 1001 with 
 
 Also worth keeping: `.env` (and `docker-compose.override.yml` and `Caddyfile` if you made them). Home and favourites live in the vault (`.mdvju/state.json`), so they're backed up with it.
 
+## 9. Several note sources
+
+One server can serve more than one folder of notes: the vault, plus any number of further **note sources**, each its own folder on the host (another Obsidian vault, a shared work folder). In the app, each source is a folder at the top of the vault, next to the vault's own folders. You browse, search, open, tick and favourite in it like in any folder.
+
+Each source is one volume, mounted at `/sources/<name>`. The name is the folder's name in the app. For example, in `docker-compose.override.yml` (or uncomment the example in `docker-compose.yml`):
+
+```yaml
+services:
+  server:
+    volumes:
+      - type: bind
+        source: /srv/work-notes
+        target: /sources/Work
+        bind:
+          propagation: rslave
+```
+
+Then `docker compose up -d`. The server reads the sources when it starts, and its log lists them (`sources: default=/vault, Work=/sources/Work`). To remove a source, remove its volume and run `docker compose up -d` again.
+
+- **Permissions:** the same as for the vault ([step 2](#2-the-vault-folder-and-its-permissions)): uid 1001 must read it, and write to it for ticks. Add `read_only: true` to a source's volume for one the server only reads.
+- **Names:** any folder name that doesn't start with `.`. A name starting with `.` is skipped, with a warning in the log.
+- **A vault folder with the same name:** if the vault itself has a top-level folder (or file) named like a source, the source wins and the vault's own folder is hidden, with a warning in the log. Pick a name the vault doesn't use.
+- **Links stay within their source.** A `[[link]]` or an embedded image in a note finds only notes and files in that note's own source, the way an Obsidian vault is closed. A link from the vault never opens a note in `Work`, and the other way round. (An app older than the first one with source support looks links up over every source.)
+- **Home and favourites** are kept in the vault's `.mdvju/state.json`, for every source: a source's notes can be the home page or a favourite.
+- **Health:** the health check fails when any source is empty or unreadable, so a stale network share under one source restarts the whole server ([step 7](#7-keep-it-running)), the vault included.
+- Every paired device sees every source. Different people with different notes still need a server each (below).
+
 ## Troubleshooting
 
 Start with the server's log and state:
@@ -295,4 +322,4 @@ docker compose exec server id                               # uid 1001 and the g
 
 - **Plain HTTP.** The app connects only over HTTPS.
 - **OIDC, SSO or user accounts.** Access is per device: a pairing link gives a device its own token.
-- **Several users with different vaults.** One server serves one vault, and every paired device sees all of it (except dot-folders). For a second vault, run a second copy of the server on another port and address.
+- **Several users with different vaults.** Every paired device sees everything the server serves (except dot-folders). For several vaults of your own, add them as [note sources](#9-several-note-sources). For another person's notes, run a second copy of the server on another port and address.

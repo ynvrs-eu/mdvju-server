@@ -34,6 +34,10 @@ services:
     pids_limit: 128
     environment:
       VAULT_ROOT: /vault
+      # Every folder mounted under /sources is another note source, shown
+      # in the app as a top-level folder of that name (see the example
+      # volume below and docs/install.md, "Several note sources").
+      SOURCES_DIR: /sources
       # The shared token: optional once a device is paired. While it's set,
       # it works next to the paired devices' tokens. Remove it from .env
       # (and `docker compose up -d`) to allow paired devices only.
@@ -75,6 +79,16 @@ services:
         target: /vault
         bind:
           propagation: rslave
+      # Another note source: one volume per source, mounted at
+      # /sources/<name>. It shows in the app as the folder <name> next to
+      # the vault's own folders; links in its notes find only its own
+      # notes. Uncomment, set the host folder and the name, and run
+      # `docker compose up -d`. The same permissions as the vault apply.
+      # - type: bind
+      #   source: /srv/work-notes
+      #   target: /sources/Work
+      #   bind:
+      #     propagation: rslave
     # The healthcheck is the image's (Dockerfile HEALTHCHECK, GET /health):
     # the server answers and /vault has entries. Docker doesn't restart an
     # unhealthy container by itself (`restart: unless-stopped` only fires

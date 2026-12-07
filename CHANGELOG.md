@@ -2,6 +2,17 @@
 
 What changed in each release of the mdvju server. Upgrading: see [docs/upgrade.md](docs/upgrade.md).
 
+## Unreleased
+
+### Added
+
+- Several note sources: every folder mounted under `/sources/<name>` is served next to the vault, and shows in the app as a top-level folder named `<name>`. Browsing, search, recent notes, ticks, home and favourites work in every source. Links and embedded files in a note are looked up in that note's own source only, once the app says which note a link is in; older apps look them up over every source, as before. See [docs/install.md](docs/install.md#9-several-note-sources).
+- `GET /resolve` and `GET /resolve-embed` take an optional `note`, the path of the note the link is in.
+
+### Changed
+
+- The health check fails when any note source is empty or unreadable, not only the vault.
+
 ## 1.1.1 (2026-12-02)
 
 ### Added
