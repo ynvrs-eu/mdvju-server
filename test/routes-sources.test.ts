@@ -140,15 +140,28 @@ describe("GET /health", () => {
     expect((await request(app).get("/health")).status).toBe(200);
   });
 
-  it("is 503 when one source is empty", async () => {
+  it("is 200 for a source that was empty from the start (a new folder, not a stale mount)", async () => {
     const empty = makeSource(v, "Empty");
-    const res = await request(makeApp(v, { extraSources: [work, empty] })).get("/health");
-    expect(res.status).toBe(503);
+    expect((await request(makeApp(v, { extraSources: [work, empty] })).get("/health")).status).toBe(200);
   });
 
-  it("is 503 when one source is gone", async () => {
+  it("is 503 when a source that had entries at startup empties later", async () => {
+    for (const name of fs.readdirSync(work.root)) fs.rmSync(path.join(work.root, name), { recursive: true });
+    expect((await request(app).get("/health")).status).toBe(503);
+  });
+
+  it("is 503 when one source is gone, also one that started empty", async () => {
+    const empty = makeSource(v, "Empty");
+    const withEmpty = makeApp(v, { extraSources: [work, empty] });
+    fs.rmSync(empty.root, { recursive: true });
+    expect((await request(withEmpty).get("/health")).status).toBe(503);
     fs.rmSync(work.root, { recursive: true });
     expect((await request(app).get("/health")).status).toBe(503);
+  });
+
+  it("is 503 for an empty vault, as before there were sources", async () => {
+    for (const name of fs.readdirSync(v.root)) fs.rmSync(path.join(v.root, name), { recursive: true });
+    expect((await request(makeApp(v, { extraSources: [work] })).get("/health")).status).toBe(503);
   });
 });
 

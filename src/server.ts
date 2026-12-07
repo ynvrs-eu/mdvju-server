@@ -196,6 +196,25 @@ function lookUp(index: VaultIndex, find: (snapshot: IndexSnapshot) => string | n
   return resolveFreshIfUnsure(find, matched, () => index.get(), () => index.fresh().catch(() => null));
 }
 
+/** Whether a folder has any entries; false if it can't be read. */
+function hasEntries(dir: string): boolean {
+  try {
+    return fs.readdirSync(dir).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `p` is `dir` or inside it, by real paths; false if either can't be resolved. */
+function isWithin(p: string, dir: string): boolean {
+  try {
+    const rel = path.relative(fs.realpathSync(dir), fs.realpathSync(p));
+    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  } catch {
+    return false;
+  }
+}
+
 export function createApp(config: AppConfig) {
   const app = express();
   const sources = openSources(config.vaultRoot, config.extraSources);
@@ -285,17 +304,21 @@ export function createApp(config: AppConfig) {
   // answers, and the vault has entries. An empty or unreadable vault is
   // a stale bind mount (docker-compose.yml): 503, so the
   // watchdog restarts the container. Says nothing else about the vault.
-  // Every note source counts: a stale mount on any of them is a 503.
+  // An unreadable source is a 503 too. Empty counts only for the vault and
+  // for a source that had entries when the server started: a source added
+  // as a new, empty folder isn't a stale mount, and a 503 for it would have
+  // the watchdog restart the server every few minutes for good.
+  const emptyIsStale = new Set(sources.all.filter((s) => s.name === "" || hasEntries(s.root)));
   app.get("/health", asyncRoute(async (_req: Request, res: Response) => {
-    const entries = await Promise.all(
+    const healthy = await Promise.all(
       sources.all.map((s) =>
         fs.promises.readdir(s.root).then(
-          (names) => names.length,
-          () => 0, // Gone or unreadable: unhealthy.
+          (names) => names.length > 0 || !emptyIsStale.has(s),
+          () => false, // Gone or unreadable: unhealthy.
         ),
       ),
     );
-    if (entries.every((n) => n > 0)) res.status(200).json({ ok: true } satisfies OkResponse);
+    if (healthy.every(Boolean)) res.status(200).json({ ok: true } satisfies OkResponse);
     else res.status(503).json({ error: "vault is empty or unreadable" } satisfies ErrorResponse);
   }));
 
@@ -720,11 +743,23 @@ if (require.main === module) {
 
   // Every folder under SOURCES_DIR is a note source beside the vault
   // (src/sources.ts). Read once, here.
-  const extraSources = folderSources((process.env.SOURCES_DIR ?? "").trim() || undefined);
+  const sourcesDir = (process.env.SOURCES_DIR ?? "").trim() || undefined;
+  const extraSources = folderSources(sourcesDir);
+  // A mount that appears after startup (a slow NFS share) is missed until
+  // the next restart: say so rather than nothing.
+  if (sourcesDir && extraSources.length === 0) console.log(`sources: no sources found in ${sourcesDir}`);
+  if (sourcesDir && isWithin(sourcesDir, vaultRoot)) {
+    console.warn(`sources: SOURCES_DIR ${sourcesDir} is inside the vault ${vaultRoot}: its notes are indexed twice`);
+  }
   if (extraSources.length > 0) {
     console.log(`sources: default=${vaultRoot}, ${extraSources.map((s) => `${s.name}=${s.root}`).join(", ")}`);
-    const shadowed = extraSources.filter((s) => fs.existsSync(path.join(vaultRoot, s.name)));
-    for (const s of shadowed) console.warn(`sources: the vault's own top-level "${s.name}" is hidden behind the source ${s.root}`);
+    for (const s of extraSources) {
+      if (fs.existsSync(path.join(vaultRoot, s.name))) console.warn(`sources: the vault's own top-level "${s.name}" is hidden behind the source ${s.root}`);
+      if (isWithin(s.root, vaultRoot) || isWithin(vaultRoot, s.root)) {
+        console.warn(`sources: the source ${s.root} and the vault ${vaultRoot} overlap: notes in both are indexed twice`);
+      }
+      if (!hasEntries(s.root)) console.warn(`sources: the source ${s.root} is empty: the health check ignores it being empty until the server restarts with entries in it`);
+    }
   }
 
   // Checkbox writes can happen in any source, so a crash can leave a temp file in any of them.

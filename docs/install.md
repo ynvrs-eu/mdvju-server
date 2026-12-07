@@ -281,7 +281,9 @@ Then `docker compose up -d`. The server reads the sources when it starts, and it
 - **A vault folder with the same name:** if the vault itself has a top-level folder (or file) named like a source, the source wins and the vault's own folder is hidden, with a warning in the log. Pick a name the vault doesn't use.
 - **Links stay within their source.** A `[[link]]` or an embedded image in a note finds only notes and files in that note's own source, the way an Obsidian vault is closed. A link from the vault never opens a note in `Work`, and the other way round. (An app older than the first one with source support looks links up over every source.)
 - **Home and favourites** are kept in the vault's `.mdvju/state.json`, for every source: a source's notes can be the home page or a favourite.
-- **Health:** the health check fails when any source is empty or unreadable, so a stale network share under one source restarts the whole server ([step 7](#7-keep-it-running)), the vault included.
+- **Health:** the health check fails when any source is unreadable, or when a source that had notes at startup is empty (a stale network share shows up as an empty folder). Either restarts the whole server ([step 7](#7-keep-it-running)), the vault included. A source that is empty when the server starts (a new folder) doesn't fail it; the log warns about it.
+- **Mounted late:** the server finds its sources when it starts. A share mounted after that (a slow NFS mount) is picked up on the next restart; the log says `sources: no sources found in /sources` when there were none.
+- **Not inside the vault:** don't mount a source inside the vault's folder, or the vault inside a source: its notes would be indexed twice. The log warns about it.
 - Every paired device sees every source. Different people with different notes still need a server each (below).
 
 ## Troubleshooting

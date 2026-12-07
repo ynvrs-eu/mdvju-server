@@ -11,7 +11,7 @@ What changed in each release of the mdvju server. Upgrading: see [docs/upgrade.m
 
 ### Changed
 
-- The health check fails when any note source is empty or unreadable, not only the vault.
+- The health check also fails when a note source is unreadable, or is empty after having notes at startup. A source that starts empty (a new folder) doesn't fail it.
 
 ## 1.1.1 (2026-12-02)
 
