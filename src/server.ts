@@ -524,14 +524,33 @@ export function createApp(config: AppConfig) {
     res.status(200).json(page);
   }));
 
+  /**
+   * Where a link in the note `note` (an API path) is looked up: that
+   * note's own source, with source-relative paths, so a link never leaves
+   * its source (sources are separate, as Obsidian's vaults are). Without a
+   * note, or one the path rules refuse, every source with API paths: what
+   * an older app and an incoming link get, as before there were sources.
+   * With no extra sources the two are the same.
+   */
+  function scope(note: string | undefined): { index: VaultIndex; note: string | undefined; toPath: (rel: string) => string } {
+    const located = note === undefined ? null : sources.locate(note);
+    if (located === null) return { index, note, toPath: (p) => p };
+    return { index: index.of(located.source), note: located.rel, toPath: (p) => sources.toPath(located.source, p) };
+  }
+
+  const optionalString = (value: unknown, what: string) => (value === undefined ? undefined : requiredString(value, what));
+
+  // `note`, optional: the path of the note the link is in, which scopes the
+  // lookup to that note's source (scope).
   app.get(
     "/resolve",
     asyncRoute(async (req: Request, res: Response) => {
       const link = requiredString(req.query.link, "query param: link");
+      const where = scope(optionalString(req.query.note, "query param: note"));
       // A miss, or a path link answered by another note of the same name, is
       // checked again on a fresh index (lookUp): the note may be new.
-      const resolved = await lookUp(index, (s) => resolveWikilink(link, s), (p) => wikilinkPathMatched(link, p));
-      res.status(200).json({ path: resolved } satisfies ResolveResponse);
+      const resolved = await lookUp(where.index, (s) => resolveWikilink(link, s), (p) => wikilinkPathMatched(link, p));
+      res.status(200).json({ path: resolved === null ? null : where.toPath(resolved) } satisfies ResolveResponse);
     }),
   );
 
@@ -545,13 +564,18 @@ export function createApp(config: AppConfig) {
     asyncRoute(async (req: Request, res: Response) => {
       const link = requiredString(req.query.link, "query param: link");
       // With `from` (the note's path), `link` is a Markdown image's target,
-      // resolved relative to that note.
-      const from = req.query.from === undefined ? undefined : requiredString(req.query.from, "query param: from");
-      const find = (s: IndexSnapshot) => (from === undefined ? resolveEmbed(link, s) : resolveMarkdownEmbed(link, from, s));
+      // resolved relative to that note, in that note's source. Otherwise
+      // it's an ![[embed]], scoped by the optional `note` (scope).
+      const fromParam = optionalString(req.query.from, "query param: from");
+      const markdown = fromParam !== undefined;
+      const where = scope(markdown ? fromParam : optionalString(req.query.note, "query param: note"));
+      const from = where.note ?? "";
+      const find = (s: IndexSnapshot) => (markdown ? resolveMarkdownEmbed(link, from, s) : resolveEmbed(link, s));
       // A miss, or a path answered by another file of the same name, is
       // checked again on a fresh index (lookUp): the file may be new.
-      const matched = (p: string) => (from === undefined ? embedPathMatched(link, p) : markdownEmbedPathMatched(link, from, p));
-      const resolved = await lookUp(index, find, matched);
+      const matched = (p: string) => (markdown ? markdownEmbedPathMatched(link, from, p) : embedPathMatched(link, p));
+      const found = await lookUp(where.index, find, matched);
+      const resolved = found === null ? null : where.toPath(found);
       const body: ResolveEmbedResponse = resolved === null ? { path: null } : { path: resolved, ...(await attachments.info(resolved)) };
       res.status(200).json(body);
     }),

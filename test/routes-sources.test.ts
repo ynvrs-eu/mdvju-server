@@ -151,3 +151,84 @@ describe("GET /health", () => {
     expect((await request(app).get("/health")).status).toBe(503);
   });
 });
+
+// A link is resolved in the source of the note it's in (`note`, or a
+// Markdown image's `from`), never in another one. Without a note, over
+// every source, as before there were sources.
+describe("links stay within their source", () => {
+  // A PNG's signature and IHDR: all imageSize reads.
+  const pngHeader = (width: number, height: number) => {
+    const ihdr = Buffer.alloc(25);
+    ihdr.writeUInt32BE(13, 0);
+    ihdr.write("IHDR", 4, "latin1");
+    ihdr.writeUInt32BE(width, 8);
+    ihdr.writeUInt32BE(height, 12);
+    return Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), ihdr]);
+  };
+  const resolve = async (link: string, note?: string) => (await http.get("/resolve", note === undefined ? { link } : { link, note })).body.path;
+  const embed = async (query: Record<string, string>) => (await http.get("/resolve-embed", query)).body;
+
+  beforeEach(() => {
+    for (const dir of [v.root, work.root]) {
+      v.put("Index.md", "# Index\n", dir);
+      v.put("Sub/Index.md", "# Sub index\n", dir);
+    }
+    v.put("pic.png", pngHeader(10, 20));
+    v.put("pic.png", pngHeader(30, 40), work.root);
+    v.put("x.png", PNG_BYTES);
+    v.put("OnlyDefault.md", "# only in the vault\n");
+    v.put("OnlyWork.md", "# only in Work\n", work.root);
+    v.put("Default alias.md", "---\naliases: [Shared]\n---\n# d\n");
+    v.put("Work alias.md", "---\naliases: [Shared]\n---\n# w\n", work.root);
+  });
+
+  it("salty's case: [[Index]] from a note in Work is Work's Index, from the vault the vault's", async () => {
+    expect(await resolve("Index", "Work/A.md")).toBe("Work/Index.md");
+    expect(await resolve("Index", "Home.md")).toBe("Index.md");
+    expect(await resolve("Index")).toBe("Index.md"); // no note: every source, as before
+  });
+
+  it("a name only in the other source is null, not a fall-through", async () => {
+    expect(await resolve("OnlyWork", "Home.md")).toBeNull();
+    expect(await resolve("OnlyDefault", "Work/A.md")).toBeNull();
+    expect(await resolve("OnlyWork")).toBe("Work/OnlyWork.md");
+  });
+
+  it("a path link and an alias stay in the source", async () => {
+    expect(await resolve("Sub/Index", "Work/Sub/B.md")).toBe("Work/Sub/Index.md");
+    expect(await resolve("Sub/Index", "Notes/Default.md")).toBe("Sub/Index.md");
+    expect(await resolve("Shared", "Work/A.md")).toBe("Work/Work alias.md");
+    expect(await resolve("Shared", "Home.md")).toBe("Default alias.md");
+  });
+
+  it("a link from the vault never finds its shadowed Work/ folder", async () => {
+    expect(await resolve("Hidden", "Home.md")).toBeNull();
+    expect(await resolve("Hidden")).toBeNull();
+  });
+
+  it("an ![[embed]] stays in the source, with the image's size", async () => {
+    expect(await embed({ link: "pic.png", note: "Work/A.md" })).toMatchObject({ path: "Work/pic.png", width: 30, height: 40 });
+    expect(await embed({ link: "pic.png", note: "Home.md" })).toMatchObject({ path: "pic.png", width: 10, height: 20 });
+    expect((await embed({ link: "x.png", note: "Work/A.md" })).path).toBeNull();
+  });
+
+  it("a Markdown image's / is its source's root, and .. can't climb out of it", async () => {
+    expect((await embed({ link: "/pic.png", from: "Work/A.md" })).path).toBe("Work/pic.png");
+    expect((await embed({ link: "../pic.png", from: "Work/Sub/B.md" })).path).toBe("Work/pic.png");
+    expect((await embed({ link: "../../x.png", from: "Work/A.md" })).path).toBeNull();
+    expect((await embed({ link: "/Work/pic.png", from: "Home.md" })).path).toBeNull();
+  });
+
+  it("a note added to Work after the index was built resolves (the fresh retry runs on Work's index)", async () => {
+    const TTL_MS = 50;
+    const stale = api(makeApp(v, { authToken: TOKEN, extraSources: [work], indexTtlMs: TTL_MS }), TOKEN);
+    expect((await stale.get("/resolve", { link: "Index", note: "Work/A.md" })).body.path).toBe("Work/Index.md"); // the snapshot
+    await new Promise((r) => setTimeout(r, TTL_MS * 3));
+    v.put("New.md", "# new\n", work.root);
+    expect((await stale.get("/resolve", { link: "New", note: "Work/A.md" })).body.path).toBe("Work/New.md");
+  });
+
+  it("a note the path rules refuse is ignored: every source, as without one", async () => {
+    expect(await resolve("OnlyWork", "../A.md")).toBe("Work/OnlyWork.md");
+  });
+});
