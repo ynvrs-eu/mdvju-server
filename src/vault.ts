@@ -4,9 +4,10 @@ import * as path from "path";
 import type { DirectoryListing, ViewerState } from "../shared/api-types";
 import { ATTACHMENT_MIME_TYPES } from "../shared/attachments";
 import { NOTE_TOO_LARGE_MESSAGE, noteTooLarge } from "../shared/note-size";
-import { isNotePath, isPdfPath } from "../shared/vault-path-rules";
+import { isNotePath, isPdfPath, normalizeVaultPath } from "../shared/vault-path-rules";
 import { toggleFavourite } from "../shared/viewer-state";
 import { ConflictError, GroupError, writeFileAtomic } from "./atomic-write";
+import { openSources, type Sources } from "./sources";
 import { resolveVaultPath } from "./vault-path";
 import { readViewerState, writeViewerState } from "./viewer-state";
 
@@ -44,10 +45,19 @@ export type Vault = ReturnType<typeof openVault>;
  * (inside the vault, no dot segments, no symlink out) and the file-level
  * safety of a write live here, so a route only parses its request and calls
  * one of these.
+ *
+ * Paths are API paths: an extra source's files are under its name
+ * (src/sources.ts), each checked against its own source's root. A plain
+ * folder is a vault with no extra sources.
  */
-export function openVault(root: string) {
+export function openVault(vault: Sources | string) {
+  const sources = typeof vault === "string" ? openSources(vault) : vault;
+  // Home and favourites live in the default source, whichever source they name.
+  const stateRoot = sources.all[0].root;
+
   function resolve(rel: string): string {
-    const resolved = resolveVaultPath(root, rel);
+    const located = sources.locate(rel);
+    const resolved = located === null ? null : resolveVaultPath(located.source.root, located.rel);
     if (resolved === null) throw new VaultError("invalid-path", "path escapes vault root");
     return resolved;
   }
@@ -121,8 +131,8 @@ export function openVault(root: string) {
   // instead of wiping every favourite.
   function updateState(edit: (state: ViewerState) => ViewerState): ViewerState {
     try {
-      const state = edit(readViewerState(root));
-      writeViewerState(root, state);
+      const state = edit(readViewerState(stateRoot));
+      writeViewerState(stateRoot, state);
       return state;
     } catch {
       throw new VaultError("io", "failed to update state");
@@ -163,16 +173,32 @@ export function openVault(root: string) {
     },
 
     listDir(rel: string): DirectoryListing {
-      if (resolveVaultPath(root, rel) === null) throw new VaultError("invalid-path", "invalid path");
-      const listing = listDirectory(root, rel);
+      const located = sources.locate(rel);
+      if (located === null || resolveVaultPath(located.source.root, located.rel) === null) {
+        throw new VaultError("invalid-path", "invalid path");
+      }
+      const { source } = located;
+      const listing = listDirectory(source.root, located.rel);
       if (listing === null) throw new VaultError("not-found", "directory not found");
-      return listing;
+      if (source.name !== "") {
+        const at = (p: string) => sources.toPath(source, p);
+        return { folders: listing.folders.map(at), files: listing.files.map(at), pdfs: (listing.pdfs ?? []).map(at) };
+      }
+      // The default source's root: its entries an extra source shadows are
+      // left out, and the extra sources are its folders too.
+      if (sources.names.size === 0 || normalizeVaultPath(located.rel) !== "") return listing;
+      const keep = (p: string) => !sources.shadowed(p);
+      return {
+        folders: [...listing.folders.filter(keep), ...sources.names].sort(byName),
+        files: listing.files.filter(keep),
+        pdfs: (listing.pdfs ?? []).filter(keep),
+      };
     },
 
     /** Home page + favourites. Empty defaults when the state file is missing or corrupt. */
     readState(): ViewerState {
       try {
-        return readViewerState(root);
+        return readViewerState(stateRoot);
       } catch {
         return { homePath: null, favourites: [] };
       }

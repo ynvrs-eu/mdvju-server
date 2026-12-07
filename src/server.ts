@@ -8,7 +8,8 @@ import { pipeline } from "stream";
 import { sweepStaleTempFiles } from "./atomic-write";
 import { migrateViewerStateDir } from "./viewer-state";
 import { cleanDeviceName, InvalidPairingCode, openRegistry, parseDemoPairing, type DemoPairing, type Device } from "./devices";
-import { createVaultIndex, type IndexSnapshot, type VaultIndex } from "./vault-index";
+import type { IndexSnapshot, VaultIndex } from "./vault-index";
+import { createSourcesIndex, folderSources, openSources, type Source } from "./sources";
 import { createAttachmentInfo } from "./attachment-info";
 import {
   API_VERSION,
@@ -75,6 +76,8 @@ export function deriveAttachmentKey(authToken: string): string {
 
 export interface AppConfig {
   vaultRoot: string;
+  /** The note sources served beside the vault, each as a top-level folder (src/sources.ts; SOURCES_DIR). None by default. */
+  extraSources?: Source[];
   /**
    * The shared token. While it's set, it's accepted as a
    * Bearer token next to the device tokens, and its attachment key as
@@ -195,8 +198,9 @@ function lookUp(index: VaultIndex, find: (snapshot: IndexSnapshot) => string | n
 
 export function createApp(config: AppConfig) {
   const app = express();
-  const vault = openVault(config.vaultRoot);
-  const index = createVaultIndex(config.vaultRoot, config.indexTtlMs);
+  const sources = openSources(config.vaultRoot, config.extraSources);
+  const vault = openVault(sources);
+  const index = createSourcesIndex(sources, config.indexTtlMs);
   const attachments = createAttachmentInfo(vault);
   const sharedToken = config.authToken ?? "";
   const sharedAttachmentKey = deriveAttachmentKey(sharedToken);
@@ -281,14 +285,17 @@ export function createApp(config: AppConfig) {
   // answers, and the vault has entries. An empty or unreadable vault is
   // a stale bind mount (docker-compose.yml): 503, so the
   // watchdog restarts the container. Says nothing else about the vault.
+  // Every note source counts: a stale mount on any of them is a 503.
   app.get("/health", asyncRoute(async (_req: Request, res: Response) => {
-    let entries = 0;
-    try {
-      entries = (await fs.promises.readdir(config.vaultRoot)).length;
-    } catch {
-      // Gone or unreadable: unhealthy.
-    }
-    if (entries > 0) res.status(200).json({ ok: true } satisfies OkResponse);
+    const entries = await Promise.all(
+      sources.all.map((s) =>
+        fs.promises.readdir(s.root).then(
+          (names) => names.length,
+          () => 0, // Gone or unreadable: unhealthy.
+        ),
+      ),
+    );
+    if (entries.every((n) => n > 0)) res.status(200).json({ ok: true } satisfies OkResponse);
     else res.status(503).json({ error: "vault is empty or unreadable" } satisfies ErrorResponse);
   }));
 
@@ -687,11 +694,23 @@ if (require.main === module) {
     console.error(`viewer state: could not move the state folder to .mdvju/: ${(err as Error).message}`);
   }
 
-  const swept = sweepStaleTempFiles(vaultRoot);
-  if (swept.length > 0) console.log(`removed ${swept.length} stale temp file(s): ${swept.join(", ")}`);
+  // Every folder under SOURCES_DIR is a note source beside the vault
+  // (src/sources.ts). Read once, here.
+  const extraSources = folderSources((process.env.SOURCES_DIR ?? "").trim() || undefined);
+  if (extraSources.length > 0) {
+    console.log(`sources: default=${vaultRoot}, ${extraSources.map((s) => `${s.name}=${s.root}`).join(", ")}`);
+    const shadowed = extraSources.filter((s) => fs.existsSync(path.join(vaultRoot, s.name)));
+    for (const s of shadowed) console.warn(`sources: the vault's own top-level "${s.name}" is hidden behind the source ${s.root}`);
+  }
+
+  // Checkbox writes can happen in any source, so a crash can leave a temp file in any of them.
+  for (const root of [vaultRoot, ...extraSources.map((s) => s.root)]) {
+    const swept = sweepStaleTempFiles(root);
+    if (swept.length > 0) console.log(`removed ${swept.length} stale temp file(s): ${swept.join(", ")}`);
+  }
 
   const corsOrigin = (process.env.CORS_ORIGIN ?? "").trim() || undefined;
-  const app = createApp({ vaultRoot, authToken, secretsDir, publicUrl, trustProxy: process.env.TRUST_PROXY, corsOrigin, demoPairing });
+  const app = createApp({ vaultRoot, extraSources, authToken, secretsDir, publicUrl, trustProxy: process.env.TRUST_PROXY, corsOrigin, demoPairing });
   const server = app.listen(port, () => {
     console.log(`mdvju backend listening on :${(server.address() as AddressInfo).port}, vault=${vaultRoot}`);
     console.log(`auth: device tokens (${devicesFile})${authToken ? " and the shared AUTH_TOKEN (transition)" : " only"}`);
