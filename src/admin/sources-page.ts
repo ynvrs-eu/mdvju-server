@@ -8,6 +8,7 @@ import { moveStatePrefix } from "../viewer-state";
 import { html, type SafeHtml } from "./html";
 import { csrfField } from "./layout";
 import { asyncHandler, field, sendSignedIn, signedIn, type AdminContext } from "./router";
+import type { SaveHooks } from "../runtime";
 
 /**
  * The Sources page (/admin/sources). The server can't make a Docker mount,
@@ -49,21 +50,23 @@ export function sourcesPages(router: Router, ctx: AdminContext): void {
   const sourcesDir = () => runtime.config().sourcesDir;
 
   /** Applies a change to the list; validation errors become Refused, nothing is written then. */
-  async function change(edit: (list: SourceEntry[]) => SourceEntry[]): Promise<void> {
+  async function change(edit: (list: SourceEntry[]) => SourceEntry[], hooks?: SaveHooks): Promise<void> {
     try {
       await runtime.save((file) => {
         const list = currentList(file, runtime.config().extraSources);
+        const edited = edit(list);
         // The implicit list may hold a link to a folder outside SOURCES_DIR
         // (a host install without Docker), which a saved list can't hold:
-        // saving would drop that source without a word.
+        // saving would drop that source without a word. Checked on the list
+        // as edited, so that source can still be removed here.
         if (file.sources === undefined) {
-          for (const e of list) {
+          for (const e of edited) {
             const found = folderSourceRoot(sourcesDir(), e.folder);
-            if ("problem" in found) throw new Refused(`The source "${e.name}" can't be kept in a saved list: ${found.problem}. Mount it under SOURCES_DIR instead.`);
+            if ("problem" in found) throw new Refused(`The source "${e.name}" can't be kept in a saved list: ${found.problem}. Mount it under SOURCES_DIR instead, or remove it here.`);
           }
         }
-        return { ...file, sources: edit(list) };
-      });
+        return { ...file, sources: edited };
+      }, hooks);
     } catch (err) {
       if (err instanceof ConfigError || err instanceof SettingsFileError) throw new Refused(err.message);
       throw err;
@@ -201,23 +204,40 @@ ${addFolder}
         res.redirect(303, "/admin/sources");
         return;
       }
+      // Home and favourites move once the rename is known to be good, just
+      // before the list is written, and move back if that write fails.
+      const vaultRoot = runtime.config().vaultRoot;
+      let moved = false;
+      let moveError: Error | null = null;
       try {
-        await change((list) => {
-          const others = list.filter((e) => e.name !== entry.name);
-          if (others.length === list.length) throw new Refused(`There is no source "${entry.name}" any more.`);
-          const problem = nameProblem(newName, others, field(req, "hideVaultFolder") === "1");
-          if (problem) throw new Refused(problem);
-          return list.map((e) => (e.name === entry.name ? { ...e, name: newName } : e));
-        });
+        await change(
+          (list) => {
+            const others = list.filter((e) => e.name !== entry.name);
+            if (others.length === list.length) throw new Refused(`There is no source "${entry.name}" any more.`);
+            const problem = nameProblem(newName, others, field(req, "hideVaultFolder") === "1");
+            if (problem) throw new Refused(problem);
+            return list.map((e) => (e.name === entry.name ? { ...e, name: newName } : e));
+          },
+          {
+            beforeWrite: () => {
+              try {
+                moved = moveStatePrefix(vaultRoot, entry.name, newName);
+              } catch (err) {
+                moveError = err as Error;
+              }
+            },
+            undo: () => {
+              if (moved) moveStatePrefix(vaultRoot, newName, entry.name);
+            },
+          },
+        );
       } catch (err) {
         if (err instanceof Refused) return renamePage(res, entry, 400, err.message, newName);
         throw err;
       }
       ctx.log(`admin: source "${entry.name}" renamed to "${newName}"`);
-      try {
-        moveStatePrefix(runtime.config().vaultRoot, entry.name, newName);
-      } catch (err) {
-        ctx.warn(`admin: home and favourites not moved to "${newName}": ${(err as Error).message}`);
+      if (moveError !== null) {
+        ctx.warn(`admin: home and favourites not moved to "${newName}": ${(moveError as Error).message}`);
         sendSignedIn(res, 500, {
           title: "Renamed, but…",
           section: "sources",

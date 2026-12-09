@@ -114,11 +114,9 @@ export function openAdminStore(secretsDir: string, now: () => number = Date.now)
       return lock.withLock(() => {
         const current = state();
         const epoch = current.kind === "set" ? current.record.sessionEpoch + 1 : randomInt(1, 2 ** 31);
-        const isNew = !fs.existsSync(file);
         fs.mkdirSync(secretsDir, { recursive: true });
         if (!lock.holdsLock()) throw new AdminBusy(file);
-        writeFileAtomic(file, recordFor(hash, epoch));
-        if (isNew) fs.chmodSync(file, 0o600);
+        writeFileAtomic(file, recordFor(hash, epoch), undefined, { mode: 0o600 });
         state();
       });
     },

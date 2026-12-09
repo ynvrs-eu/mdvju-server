@@ -6,7 +6,7 @@ import { ConfigError, expressTrustProxy, resolveConfig, type Env, type ResolvedC
 import { openRegistry, type DeviceRegistry } from "./devices";
 import { createApp, createPairLimiter } from "./server";
 import { openSettingsStore, SettingsFileError, type SettingsFile, type SettingsStore } from "./settings";
-import { migrateViewerStateDir } from "./viewer-state";
+import { migrateViewerStateDir, unservedStateFolders } from "./viewer-state";
 import { devicesPages } from "./admin/devices-page";
 import { sourcesPages } from "./admin/sources-page";
 import { settingsPages } from "./admin/settings-page";
@@ -43,10 +43,20 @@ export interface Runtime {
    * Changes the settings file and applies the result: `change` gets a copy
    * of the file and returns the new contents. The new configuration is
    * resolved before anything is written, so an invalid value throws
-   * ConfigError and changes nothing; otherwise the file is written and the
-   * API app swapped. Returns the new configuration.
+   * ConfigError and changes nothing; so does an API app that fails to
+   * build. Otherwise the file is written and the API app swapped. Returns
+   * the new configuration.
+   *
+   * `beforeWrite` runs once the change is known to be good, just before the
+   * file is written (a source rename moves home and favourites there);
+   * `undo` takes it back if the write then fails.
    */
-  save(change: (file: SettingsFile) => SettingsFile): Promise<ResolvedConfig>;
+  save(change: (file: SettingsFile) => SettingsFile, hooks?: SaveHooks): Promise<ResolvedConfig>;
+}
+
+export interface SaveHooks {
+  beforeWrite?: (next: ResolvedConfig) => void;
+  undo?: () => void;
 }
 
 export function createRuntime(env: Env, options: RuntimeOptions = {}): Runtime {
@@ -86,16 +96,29 @@ export function createRuntime(env: Env, options: RuntimeOptions = {}): Runtime {
     config: () => resolved,
     settings,
     devices,
-    async save(change) {
-      const next = await settings.update((file) => {
-        const data = change(file);
-        return { data, result: resolveConfig(env, data) };
-      });
-      api = build(next);
-      applyTrustProxy(next);
-      resolved = next;
-      for (const w of next.warnings) warn(w);
-      return next;
+    async save(change, hooks = {}) {
+      let prepared = false;
+      try {
+        const { next, built } = await settings.update((file) => {
+          const data = change(file);
+          // Resolved and built before anything is written: if either
+          // fails, the file keeps what's being served.
+          const next = resolveConfig(env, data);
+          const built = build(next);
+          hooks.beforeWrite?.(next);
+          prepared = true;
+          return { data, result: { next, built } };
+        });
+        api = built;
+        applyTrustProxy(next);
+        resolved = next;
+        for (const w of next.warnings) warn(w);
+        return next;
+      } catch (err) {
+        // The write itself failed after beforeWrite: take it back.
+        if (prepared) hooks.undo?.();
+        throw err;
+      }
     },
   };
 
@@ -143,6 +166,10 @@ export function main(env: Env = process.env): void {
     if (moved) (moved.includes(" both ") ? console.warn : console.log)(moved);
   } catch (err) {
     console.error(`viewer state: could not move the state folder to .mdvju/: ${(err as Error).message}`);
+  }
+
+  for (const top of unservedStateFolders(config.vaultRoot, config.extraSources.map((s) => s.name))) {
+    console.warn(`viewer state: home or favourites point into "${top}", which is neither a source nor a vault folder (a source renamed or removed?)`);
   }
 
   // Checkbox writes can happen in any source, so a crash can leave a temp file in any of them.

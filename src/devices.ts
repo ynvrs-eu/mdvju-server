@@ -232,16 +232,14 @@ export function openRegistry(secretsDir: string, now: () => number = () => Date.
     const result = change(data);
     const t = now();
     data.pairingCodes = data.pairingCodes.filter((c) => Date.parse(c.expiresAt) > t);
-    const isNew = !fs.existsSync(file);
     fs.mkdirSync(secretsDir, { recursive: true });
     // Lost the lock (broken as stale, taken by another writer): write
     // nothing, or this copy could undo the other writer's change (RL1).
     if (!holdsLock()) throw new RegistryBusy(file);
-    writeFileAtomic(file, JSON.stringify(data, null, 2) + "\n");
+    writeFileAtomic(file, JSON.stringify(data, null, 2) + "\n", undefined, { mode: 0o600 });
     // Owner only: every writer runs as the container's user (the scripts
     // via `docker compose run`). writeFileAtomic keeps the mode
     // of an existing file.
-    if (isNew) fs.chmodSync(file, 0o600);
     current();
     return result;
   }

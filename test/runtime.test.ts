@@ -129,6 +129,27 @@ describe("settings file", () => {
     expect(() => store.read()).toThrow(/unknown setting/);
   });
 
+  it("is never readable by others: the temp file is made 0600, and a looser existing file is tightened", async () => {
+    const store = openSettingsStore(v.secrets);
+    const modes: number[] = [];
+    const watcher = fs.watch(v.secrets, (_e, name) => {
+      try {
+        if (name && name.endsWith(".tmp")) modes.push(fs.statSync(path.join(v.secrets, name)).mode & 0o777);
+      } catch {
+        // renamed away already
+      }
+    });
+    try {
+      fs.writeFileSync(store.file, JSON.stringify(emptySettings()), { mode: 0o644 });
+      fs.chmodSync(store.file, 0o644);
+      await store.update((f) => ({ data: { ...f, settings: { authToken: "x".repeat(40) } }, result: null }));
+      expect(fs.statSync(store.file).mode & 0o777).toBe(0o600);
+    } finally {
+      watcher.close();
+    }
+    expect(modes.every((m) => m === 0o600)).toBe(true);
+  });
+
   it("a malformed file stops the runtime from starting", () => {
     fs.writeFileSync(path.join(v.secrets, "settings.json"), "[]");
     expect(() => createRuntime(baseEnv(), quiet)).toThrow(SettingsFileError);

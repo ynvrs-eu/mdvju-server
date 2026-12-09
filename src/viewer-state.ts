@@ -94,6 +94,24 @@ export function writeViewerState(vaultRoot: string, state: ViewerState): void {
   writeFileAtomic(full, JSON.stringify(state, null, 2) + "\n");
 }
 
+/**
+ * The top-level folders that home or a favourite points into, but that are
+ * neither a source (`sourceNames`) nor a folder in the vault: a source
+ * renamed or removed without them moving along (a crash between the two
+ * writes, say). For the startup log; [] when the state can't be read.
+ */
+export function unservedStateFolders(vaultRoot: string, sourceNames: Iterable<string>): string[] {
+  let state: ViewerState;
+  try {
+    state = readViewerState(vaultRoot);
+  } catch {
+    return [];
+  }
+  const served = new Set(sourceNames);
+  const tops = [state.homePath, ...state.favourites].filter((p): p is string => p !== null && p.includes("/")).map((p) => p.split("/", 1)[0]);
+  return [...new Set(tops)].filter((top) => !served.has(top) && !fs.existsSync(path.join(vaultRoot, top)));
+}
+
 /** `p` with its leading folder `from` replaced by `to`; other paths as they are. */
 function movedPath(p: string, from: string, to: string): string {
   if (p === from) return to;
@@ -121,9 +139,10 @@ export function moveStatePrefix(vaultRoot: string, from: string, to: string): bo
     const state = readViewerState(vaultRoot);
     const next: ViewerState = {
       homePath: state.homePath === null ? null : movedPath(state.homePath, from, to),
-      favourites: state.favourites.map((f) => movedPath(f, from, to)),
+      // A favourite already under the new name isn't listed twice.
+      favourites: [...new Set(state.favourites.map((f) => movedPath(f, from, to)))],
     };
-    if (next.homePath === state.homePath && next.favourites.every((f, i) => f === state.favourites[i])) return false;
+    if (next.homePath === state.homePath && next.favourites.length === state.favourites.length && next.favourites.every((f, i) => f === state.favourites[i])) return false;
     try {
       writeFileAtomic(full, JSON.stringify(next, null, 2) + "\n", before);
       return true;

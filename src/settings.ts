@@ -121,10 +121,8 @@ export function openSettingsStore(secretsDir: string) {
     update<T>(change: (data: SettingsFile) => { data: SettingsFile; result: T }): Promise<T> {
       return lock.withLock(() => {
         const { data, result } = change(structuredClone(read()));
-        const isNew = !fs.existsSync(file);
         if (!lock.holdsLock()) throw new SettingsBusy(file);
-        writeFileAtomic(file, JSON.stringify(data, null, 2) + "\n");
-        if (isNew) fs.chmodSync(file, 0o600);
+        writeFileAtomic(file, JSON.stringify(data, null, 2) + "\n", undefined, { mode: 0o600 });
         return result;
       });
     },
