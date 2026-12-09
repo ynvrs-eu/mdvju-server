@@ -37,7 +37,7 @@ export function page(o: PageOptions): string {
 <form method="post" action="/admin/logout" class="inline">${csrfField(o.csrf)}<button class="link">Sign out</button></form></nav>`;
   return html`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
+<meta name="referrer" content="same-origin">
 <title>${o.title} · mdvju server</title><link rel="stylesheet" href="/admin/style.css"></head>
 <body><header><strong>mdvju server</strong>${nav}</header>
 <main><h1>${o.title}</h1>

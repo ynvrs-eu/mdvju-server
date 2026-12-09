@@ -167,7 +167,10 @@ export function createAdminRouter(ctx: AdminContext, pages: AdminRoutes[] = []):
     res.setHeader("Content-Security-Policy", CSP);
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Referrer-Policy", "no-referrer");
+    // same-origin, not no-referrer: under no-referrer a browser sends
+    // "Origin: null" on a form POST, which the origin check refuses. Other
+    // sites still get no Referer, and cross-site POSTs still say "null".
+    res.setHeader("Referrer-Policy", "same-origin");
     res.setHeader("Cache-Control", "no-store");
     next();
   });
