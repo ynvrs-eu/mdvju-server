@@ -7,6 +7,10 @@
  *
  * A task is `- [ ] text` or `- [x] text` (`X` too), indented by any
  * whitespace, with a space after the box; the text may be empty (`- [ ] `).
+ * It may sit in a callout or quote, one level deep: `> - [ ] text`, any
+ * whitespace around the `>`; which of those lines may be ticked (only a
+ * callout's body, outside its code fences) is shared/callouts.ts.
+ * `> > - [ ]` is not a task.
  * A bare `- [ ]`, `- [ ]x`, and `*`/`+`/`1.` bullets are not tasks
  * (V-checkboxes-05). A trailing `\r` (a CRLF file split on `\n`) is not
  * part of the text and is kept by a toggle.
@@ -14,10 +18,10 @@
  * Plain TypeScript with no imports (see shared/fences.ts).
  */
 
-const TASK_LINE_RE = /^(\s*)- \[([ xX])\] (.*?)(\r?)$/;
+const TASK_LINE_RE = /^(\s*(?:>\s*)?)- \[([ xX])\] (.*?)(\r?)$/;
 
 export interface TaskLine {
-  /** The whitespace before the `-`. */
+  /** Everything before the `-`: whitespace, and in a callout or quote its `>`. */
   indent: string;
   checked: boolean;
   /** Everything after `] `, without a trailing `\r`. */

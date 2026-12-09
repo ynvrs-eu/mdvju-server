@@ -8,10 +8,12 @@ What changed in each release of the mdvju server. Upgrading: see [docs/upgrade.m
 
 - Several note sources: every folder mounted under `/sources/<name>` is served next to the vault, and shows in the app as a top-level folder named `<name>`. Browsing, search, recent notes, ticks, home and favourites work in every source. Links and embedded files in a note are looked up in that note's own source only, once the app says which note a link is in; older apps look them up over every source, as before. See [docs/install.md](docs/install.md#9-several-note-sources).
 - `GET /resolve` and `GET /resolve-embed` take an optional `note`, the path of the note the link is in.
+- A task inside a callout (`> - [ ] text`) can be ticked from the app. Older apps don't offer it and work as before; a new app on an older server gets "the note changed" when ticking one.
 
 ### Changed
 
 - The health check also fails when a note source is unreadable, or is empty after having notes at startup. A source that starts empty (a new folder) doesn't fail it.
+- A tick is refused for a task-looking line inside a quote that the app doesn't show as a checkbox: in a plain quote, or in a code block inside a callout.
 
 ## 1.1.1 (2026-12-02)
 
