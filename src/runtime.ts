@@ -7,6 +7,7 @@ import { openRegistry, type DeviceRegistry } from "./devices";
 import { createApp, createPairLimiter } from "./server";
 import { openSettingsStore, SettingsFileError, type SettingsFile, type SettingsStore } from "./settings";
 import { migrateViewerStateDir } from "./viewer-state";
+import { createAdminContext, createAdminRouter, type AdminRoutes } from "./admin/router";
 
 /**
  * The running server: one long-lived outer Express app in front of the API
@@ -23,6 +24,8 @@ import { migrateViewerStateDir } from "./viewer-state";
 export interface RuntimeOptions {
   /** Passed to createApp (tests: 0, so the index sees every change). */
   indexTtlMs?: number;
+  /** The admin UI's clock (sessions, rate limits); tests move it. */
+  now?: () => number;
   log?: (line: string) => void;
   warn?: (line: string) => void;
 }
@@ -71,11 +74,11 @@ export function createRuntime(env: Env, options: RuntimeOptions = {}): Runtime {
 
   let api = build(resolved);
   const app = express();
+  app.disable("x-powered-by");
   const applyTrustProxy = (r: ResolvedConfig) => app.set("trust proxy", r.trustProxy ?? false);
   applyTrustProxy(resolved);
-  app.use((req: Request, res: Response, next: NextFunction) => api(req, res, next));
 
-  return {
+  const runtime: Runtime = {
     app,
     config: () => resolved,
     settings,
@@ -92,7 +95,24 @@ export function createRuntime(env: Env, options: RuntimeOptions = {}): Runtime {
       return next;
     },
   };
+
+  // The admin UI, before the API app and outside it: its cookie never
+  // reaches the API's auth, and a Bearer token never opens /admin. Off
+  // (ADMIN_UI unset), /admin is a plain 404, not the API's 401.
+  if (resolved.adminUi) {
+    app.use("/admin", createAdminRouter(createAdminContext(runtime, env, { now: options.now, log, warn }), ADMIN_PAGES));
+  } else {
+    app.use("/admin", (_req: Request, res: Response) => {
+      res.status(404).setHeader("Cache-Control", "no-store");
+      res.json({ error: "not found" });
+    });
+  }
+  app.use((req: Request, res: Response, next: NextFunction) => api(req, res, next));
+  return runtime;
 }
+
+/** The signed-in admin pages, in menu order. */
+const ADMIN_PAGES: AdminRoutes[] = [];
 
 /** How long a stopping server waits for responses in flight (docker stop waits 10 s). */
 const SHUTDOWN_GRACE_MS = 5_000;
@@ -138,8 +158,9 @@ export function main(env: Env = process.env): void {
     }
     // Without a device or a token every API route answers 401: the
     // server never runs open, it just serves nothing yet.
+    console.log(`admin UI: ${config.adminUi ? "on, at /admin" : "off (ADMIN_UI)"}`);
     if (!config.authToken && !config.demoPairing && runtime.devices.list().every((d) => d.revokedAt !== null)) {
-      console.log("no devices yet: pair one with scripts/pair-device.sh");
+      console.log(`no devices yet: pair one ${config.adminUi ? "at /admin or " : ""}with scripts/pair-device.sh`);
     }
     if (!config.publicUrl) console.warn("PUBLIC_URL is not set: no pairing code can be made until it is");
   });

@@ -41,6 +41,8 @@ export interface ResolvedConfig {
   secretsDir: string;
   port: number;
   sourcesDir: string | undefined;
+  /** ADMIN_UI: whether the admin web UI is on (/admin). Env only, off by default. */
+  adminUi: boolean;
   /** Each editable setting's value ("" when unset) and where it comes from. */
   values: Record<EditableKey, string>;
   origins: Record<EditableKey, Origin>;
@@ -110,6 +112,9 @@ export function resolveConfig(env: Env, file: SettingsFile): ResolvedConfig {
   }
   const secretsDir = path.resolve(env.SECRETS_DIR ?? "secrets");
   const port = Number(env.PORT ?? 3000);
+  const adminRaw = (env.ADMIN_UI ?? "").trim().toLowerCase();
+  if (!["", "on", "off", "true", "false", "1", "0", "yes", "no"].includes(adminRaw)) throw new ConfigError("ADMIN_UI must be on or off (default off)");
+  const adminUi = ["on", "true", "1", "yes"].includes(adminRaw);
 
   const values = {} as Record<EditableKey, string>;
   const origins = {} as Record<EditableKey, Origin>;
@@ -197,6 +202,7 @@ export function resolveConfig(env: Env, file: SettingsFile): ResolvedConfig {
     secretsDir,
     port,
     sourcesDir,
+    adminUi,
     values,
     origins,
     publicUrl,
