@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import type { ViewerState } from "../shared/api-types";
 import { parseViewerState } from "../shared/viewer-state";
-import { writeFileAtomic } from "./atomic-write";
+import { ConflictError, writeFileAtomic } from "./atomic-write";
 
 /**
  * Home page + favourites, shared across every install that talks to this
@@ -92,4 +92,43 @@ export function writeViewerState(vaultRoot: string, state: ViewerState): void {
   const full = path.join(vaultRoot, VIEWER_STATE_PATH);
   fs.mkdirSync(path.dirname(full), { recursive: true });
   writeFileAtomic(full, JSON.stringify(state, null, 2) + "\n");
+}
+
+/** `p` with its leading folder `from` replaced by `to`; other paths as they are. */
+function movedPath(p: string, from: string, to: string): string {
+  if (p === from) return to;
+  return p.startsWith(`${from}/`) ? `${to}${p.slice(from.length)}` : p;
+}
+
+/**
+ * Moves home and favourites from the top-level folder `from` to `to`: a
+ * source was renamed (admin UI), and the state holds API paths. Read and
+ * written like every state change, plus the atomic write's conflict check:
+ * if something else (Syncthing) replaced the file meanwhile, it's read
+ * again and the move done on that copy. Returns whether anything changed.
+ * Throws if the file is corrupt (nothing is written over it) or keeps
+ * changing.
+ */
+export function moveStatePrefix(vaultRoot: string, from: string, to: string): boolean {
+  const full = path.join(vaultRoot, VIEWER_STATE_PATH);
+  for (let attempt = 0; ; attempt++) {
+    let before: fs.Stats | undefined;
+    try {
+      before = fs.statSync(full);
+    } catch {
+      before = undefined;
+    }
+    const state = readViewerState(vaultRoot);
+    const next: ViewerState = {
+      homePath: state.homePath === null ? null : movedPath(state.homePath, from, to),
+      favourites: state.favourites.map((f) => movedPath(f, from, to)),
+    };
+    if (next.homePath === state.homePath && next.favourites.every((f, i) => f === state.favourites[i])) return false;
+    try {
+      writeFileAtomic(full, JSON.stringify(next, null, 2) + "\n", before);
+      return true;
+    } catch (err) {
+      if (!(err instanceof ConflictError) || attempt >= 2) throw err;
+    }
+  }
 }
