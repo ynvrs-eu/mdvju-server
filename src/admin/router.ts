@@ -25,7 +25,9 @@ import { createSessions, sameSecret, type Session, type Sessions } from "./sessi
  *   the request's own host while PUBLIC_URL is unset; signed-in forms also
  *   carry the session's CSRF token.
  * - Wrong passwords and setup codes are rate limited (limiter.ts).
- * - Every page: CSP without scripts, no framing, no caching, no referrer.
+ * - Every page: CSP without scripts, no framing, no caching, and a
+ *   same-origin referrer policy (no-referrer made Chrome send Origin: null
+ *   on form POSTs, which the Origin check refuses).
  */
 
 export const COOKIE = "__Host-mdvju_admin";
