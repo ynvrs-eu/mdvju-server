@@ -19,6 +19,12 @@ export interface Session {
   /** The per-session CSRF token every form carries. */
   csrf: string;
   epoch: number;
+  /**
+   * A page with a secret shown once (a new token, a pairing link): the
+   * POST that made it stores it here and redirects, and GET /admin/shown
+   * shows it and drops it, so a reload can't make another.
+   */
+  reveal?: { title: string; section: "devices" | "settings"; body: string };
 }
 
 const digest = (value: string): string => createHash("sha256").update(value).digest("hex");

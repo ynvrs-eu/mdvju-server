@@ -27,7 +27,10 @@ afterEach(() => v.cleanup());
 const linkOf = (page: string) => /<code>(https:\/\/mdvju\.app\/pair#[^<]+)<\/code>/.exec(page)![1].replace(/&amp;/g, "&");
 
 async function pairFromUi(name: string, deviceName?: string) {
-  const res = await post(h, "/admin/pairing-code", { _csrf: csrf, name }, cookie);
+  const made = await post(h, "/admin/pairing-code", { _csrf: csrf, name }, cookie);
+  expect(made.status).toBe(303);
+  expect(made.headers.location).toBe("/admin/shown");
+  const res = await get(h, "/admin/shown", cookie);
   expect(res.status).toBe(200);
   const link = parsePairLink(linkOf(res.text))!;
   const paired = await request(h.app).post("/pair").send({ code: link.code, ...(deviceName ? { deviceName } : {}) });

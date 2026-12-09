@@ -5,7 +5,7 @@ import { ConfigError, EDITABLE, type EditableKey, type ResolvedConfig } from "..
 import { SettingsFileError, type StoredSettings } from "../settings";
 import { html, type SafeHtml } from "./html";
 import { csrfField } from "./layout";
-import { asyncHandler, field, publicUrlConfirmField, publicUrlLockout, sendSignedIn, signedIn, type AdminContext } from "./router";
+import { asyncHandler, field, publicUrlConfirmField, publicUrlLockout, reveal, sendSignedIn, signedIn, type AdminContext } from "./router";
 import { when } from "./devices-page";
 
 /**
@@ -206,7 +206,7 @@ ${
       if (tokenLocked(res)) return;
       const token = randomBytes(32).toString("base64url");
       if (!(await attempt(req, res, () => saveSettings({ AUTH_TOKEN: token })))) return;
-      sendSignedIn(res, 200, {
+      reveal(res, {
         title: "New shared token",
         section: "settings",
         body: html`<p>Copy it now: this page is the only place it's shown.</p><p><code>${token}</code></p><p><a href="/admin/settings">Back to the settings</a></p>`,
@@ -239,7 +239,7 @@ ${
       };
       if (!(await attempt(req, res, () => saveSettings(changes)))) return;
       if (code !== "" && !locked(runtime.config(), "DEMO_PAIRING_CODE")) {
-        sendSignedIn(res, 200, {
+        reveal(res, {
           title: "Demo pairing code set",
           section: "settings",
           body: html`<p>Saved and applied. Its link: <code>scripts/demo-pair-link.sh</code> on the host. This page is the only place the code is shown again: <code>${code}</code></p><p><a href="/admin/settings">Back to the settings</a></p>`,

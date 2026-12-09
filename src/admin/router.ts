@@ -3,7 +3,7 @@ import { randomBytes } from "crypto";
 import { ConfigError, resolveConfig, type Env } from "../config";
 import type { Runtime } from "../runtime";
 import { openAdminStore, type AdminRecord, type AdminStore } from "./admin-store";
-import { html } from "./html";
+import { html, raw, type SafeHtml } from "./html";
 import { page, csrfField, STYLE, type PageOptions } from "./layout";
 import { createLoginLimiter, type LoginLimiter } from "./limiter";
 import { HashBusy, hashPassword, passwordProblem, PASSWORD_MIN, verifyPassword } from "./password";
@@ -58,6 +58,16 @@ export function send(res: Response, status: number, options: PageOptions): void 
 /** The page frame for a signed-in page. */
 export function sendSignedIn(res: Response, status: number, options: Omit<PageOptions, "csrf">): void {
   send(res, status, { ...options, csrf: signedIn(res).session.csrf });
+}
+
+/**
+ * Shows a secret once: stored in the session, then a redirect to
+ * /admin/shown, which shows it and forgets it. A reload of that page shows
+ * nothing new and makes nothing new.
+ */
+export function reveal(res: Response, shown: { title: string; section: "devices" | "settings"; body: SafeHtml }): void {
+  signedIn(res).session.reveal = { title: shown.title, section: shown.section, body: shown.body.value };
+  res.redirect(303, "/admin/shown");
 }
 
 /** An asynchronous handler, its rejection passed on to the error page. */
@@ -427,6 +437,17 @@ ${error && error.startsWith("This page is open at") ? publicUrlConfirmField : ""
 <p class="muted">Changing it signs out every other browser.</p>`,
     });
   };
+
+  router.get("/shown", (_req: Request, res: Response) => {
+    const session = signedIn(res).session;
+    const shown = session.reveal;
+    if (!shown) {
+      res.redirect(303, "/admin");
+      return;
+    }
+    delete session.reveal;
+    sendSignedIn(res, 200, { title: shown.title, section: shown.section, body: raw(shown.body) });
+  });
 
   router.get("/password", (req: Request, res: Response) => passwordPage(res, 200, null, req.query.done === "1" ? "Password changed. Every other browser is signed out." : null));
 

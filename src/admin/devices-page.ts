@@ -4,7 +4,7 @@ import { buildPairLink } from "../../shared/pair-link";
 import { cleanDeviceName, PAIRING_CODE_TTL_MS, type Device } from "../devices";
 import { html, raw } from "./html";
 import { csrfField } from "./layout";
-import { asyncHandler, field, sendSignedIn, signedIn, type AdminContext } from "./router";
+import { asyncHandler, field, reveal, sendSignedIn, signedIn, type AdminContext } from "./router";
 
 /**
  * The Devices page (/admin): the paired devices, revoking one (with a
@@ -80,7 +80,7 @@ ${
       qr.addData(link);
       qr.make();
       ctx.log(`admin: pairing code made${name ? ` for "${name}"` : ""}, valid until ${expiresAt}`);
-      sendSignedIn(res, 200, {
+      reveal(res, {
         title: "Pairing code",
         section: "devices",
         body: html`<p>Scan this with the new device's camera, or open the link on it. It works once, until ${when(expiresAt)} (${PAIRING_CODE_TTL_MS / 60_000} minutes). This page is the only place it's shown.</p>

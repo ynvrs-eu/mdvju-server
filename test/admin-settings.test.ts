@@ -111,11 +111,18 @@ describe("validation", () => {
 describe("the shared token", () => {
   beforeEach(() => start());
 
-  it("is shown once when generated, works at once, and is never on the page again", async () => {
+  it("is shown once when generated, works at once, and is never on the page again; a reload makes no new one", async () => {
     expect((await request(h.app).get("/status").set("Authorization", "Bearer anything")).status).toBe(401);
-    const res = await form("/admin/settings/token/generate");
-    expect(res.status).toBe(200);
+    const made = await form("/admin/settings/token/generate");
+    expect(made.status).toBe(303);
+    expect(made.headers.location).toBe("/admin/shown");
+    const res = await get(h, "/admin/shown", cookie);
     const token = /<code>([A-Za-z0-9_-]{43})<\/code>/.exec(res.text)![1];
+    // Reloading the page shows nothing again, and the token still works.
+    const reload = await get(h, "/admin/shown", cookie);
+    expect(reload.status).toBe(303);
+    expect(reload.headers.location).toBe("/admin");
+    expect(stored().authToken).toBe(token);
     expect((await request(h.app).get("/status").set("Authorization", `Bearer ${token}`)).status).toBe(200);
     const page = (await get(h, "/admin/settings", cookie)).text;
     expect(page).not.toContain(token);
@@ -124,9 +131,13 @@ describe("the shared token", () => {
   });
 
   it("regenerating and removing go through a confirmation page; removed, it's a 401 on the next request", async () => {
-    const first = /<code>([A-Za-z0-9_-]{43})<\/code>/.exec((await form("/admin/settings/token/generate")).text)![1];
+    const generate = async () => {
+      await form("/admin/settings/token/generate");
+      return /<code>([A-Za-z0-9_-]{43})<\/code>/.exec((await get(h, "/admin/shown", cookie)).text)![1];
+    };
+    const first = await generate();
     expect((await get(h, "/admin/settings/token/generate", cookie)).text).toContain("stops working at once");
-    const second = /<code>([A-Za-z0-9_-]{43})<\/code>/.exec((await form("/admin/settings/token/generate")).text)![1];
+    const second = await generate();
     expect(second).not.toBe(first);
     expect((await request(h.app).get("/status").set("Authorization", `Bearer ${first}`)).status).toBe(401);
 
@@ -153,9 +164,10 @@ describe("demo settings", () => {
 
   it("set from the page, the code pairs at once and is shown only on the result page; off turns it off", async () => {
     await start();
-    const res = await form("/admin/settings/demo", { demoPairingCode: CODE, demoPairingExpires: "2099-01-01", demoMaxDevices: "3" });
-    expect(res.status).toBe(200);
-    expect(res.text).toContain(CODE);
+    const made = await form("/admin/settings/demo", { demoPairingCode: CODE, demoPairingExpires: "2099-01-01", demoMaxDevices: "3" });
+    expect(made.status).toBe(303);
+    expect(made.text).not.toContain(CODE);
+    expect((await get(h, "/admin/shown", cookie)).text).toContain(CODE);
     expect((await request(h.app).post("/pair").send({ code: CODE })).status).toBe(200);
     const page = (await get(h, "/admin/settings", cookie)).text;
     expect(page).not.toContain(CODE);
