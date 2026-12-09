@@ -390,10 +390,6 @@ ${
 
   for (const add of pages) add(router, ctx);
 
-  router.get("/", (_req: Request, res: Response) => {
-    sendSignedIn(res, 200, { title: "Devices", section: "devices", body: html`<p>Signed in.</p>` });
-  });
-
   router.use((_req: Request, res: Response) => {
     sendSignedIn(res, 404, { title: "Not found", body: html`<p><a href="/admin">Back to the devices</a></p>` });
   });

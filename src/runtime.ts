@@ -7,6 +7,7 @@ import { openRegistry, type DeviceRegistry } from "./devices";
 import { createApp, createPairLimiter } from "./server";
 import { openSettingsStore, SettingsFileError, type SettingsFile, type SettingsStore } from "./settings";
 import { migrateViewerStateDir } from "./viewer-state";
+import { devicesPages } from "./admin/devices-page";
 import { createAdminContext, createAdminRouter, type AdminRoutes } from "./admin/router";
 
 /**
@@ -112,7 +113,7 @@ export function createRuntime(env: Env, options: RuntimeOptions = {}): Runtime {
 }
 
 /** The signed-in admin pages, in menu order. */
-const ADMIN_PAGES: AdminRoutes[] = [];
+const ADMIN_PAGES: AdminRoutes[] = [devicesPages];
 
 /** How long a stopping server waits for responses in flight (docker stop waits 10 s). */
 const SHUTDOWN_GRACE_MS = 5_000;
