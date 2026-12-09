@@ -4,8 +4,10 @@
 // sends (a Referrer-Policy of no-referrer made it send "Origin: null").
 
 import { afterEach, describe, expect, it } from "vitest";
+import { execFileSync } from "child_process";
 import * as fs from "fs";
 import type { Server } from "http";
+import * as https from "https";
 import type { AddressInfo } from "net";
 import * as path from "path";
 import { chromium, firefox, webkit, type Browser, type BrowserType } from "playwright";
@@ -15,6 +17,14 @@ import { makeAdmin } from "../admin-support";
 const ALL: Record<string, BrowserType> = { chromium, firefox, webkit };
 const wanted = (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",").map((s) => s.trim()).filter(Boolean);
 const PASSWORD = "a browser test password";
+
+/** A self-signed certificate for localhost, made in `dir` with openssl. */
+function selfSigned(dir: string): { key: Buffer; cert: Buffer } {
+  const key = path.join(dir, "key.pem");
+  const cert = path.join(dir, "cert.pem");
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"], { stdio: "ignore" });
+  return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
+}
 
 let v: TestVault | undefined;
 let server: Server | undefined;
@@ -31,10 +41,13 @@ describe.each(wanted)("%s", (name) => {
   it("setup, sign out, sign in, and a form on every page", async () => {
     v = makeVault({ "Home.md": "# Home\n" });
     const h = makeAdmin(v, { PUBLIC_URL: "" });
-    server = h.app.listen(0);
-    const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+    // Over HTTPS, as behind the real proxy (WebKit keeps no Secure cookie
+    // on plain http://localhost), with a throwaway self-signed certificate.
+    server = https.createServer(selfSigned(v.outside), h.app).listen(0);
+    await new Promise((resolve) => server!.once("listening", resolve));
+    const base = `https://localhost:${(server.address() as AddressInfo).port}`;
     browser = await ALL[name].launch();
-    const page = await (await browser.newContext()).newPage();
+    const page = await (await browser.newContext({ ignoreHTTPSErrors: true })).newPage();
 
     // First start: every page leads to setup; the address is suggested.
     await page.goto(`${base}/admin`);
