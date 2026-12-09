@@ -8,8 +8,9 @@
  * A task is `- [ ] text` or `- [x] text` (`X` too), indented by any
  * whitespace, with a space after the box; the text may be empty (`- [ ] `).
  * It may sit in a callout or quote, one level deep: `> - [ ] text`, any
- * whitespace around the `>` (the app ticks tasks in callouts, BACKLOG #95
- * of the app). `> > - [ ]` is not a task.
+ * whitespace around the `>`; which of those lines may be ticked (only a
+ * callout's body, outside its code fences) is shared/callouts.ts.
+ * `> > - [ ]` is not a task.
  * A bare `- [ ]`, `- [ ]x`, and `*`/`+`/`1.` bullets are not tasks
  * (V-checkboxes-05). A trailing `\r` (a CRLF file split on `\n`) is not
  * part of the text and is kept by a toggle.

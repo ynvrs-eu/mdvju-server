@@ -37,6 +37,13 @@ describe("toggleCheckboxInContent", () => {
     expect(toggleCheckboxInContent(raw, 3, false, ">   - [x] b")).toEqual({ ok: true, content: "> [!todo] Steps\n> - [ ] a\n>   - [ ] b\n" });
   });
 
+  it("refuses a task in a code fence inside a callout, and one in a plain quote: not-a-task", () => {
+    const raw = "> [!note] Example\n> ```\n> - [ ] in a fence in the callout\n> ```\n> - [ ] outside it\n\n> A plain quote\n> - [ ] in a quote";
+    expect(toggleCheckboxInContent(raw, 3, true, "> - [ ] in a fence in the callout")).toEqual({ ok: false, reason: "not-a-task" });
+    expect(toggleCheckboxInContent(raw, 8, true, "> - [ ] in a quote")).toEqual({ ok: false, reason: "not-a-task" });
+    expect(toggleCheckboxInContent(raw, 5, true, "> - [ ] outside it")).toEqual({ ok: true, content: raw.replace("> - [ ] outside it", "> - [x] outside it") });
+  });
+
   it("refuses a task two quotes deep: not-a-task", () => {
     expect(toggleCheckboxInContent("> > - [ ] a", 1, true, "> > - [ ] a")).toEqual({ ok: false, reason: "not-a-task" });
   });
