@@ -466,16 +466,8 @@ describe("startup and CLI", () => {
       timeout: 30_000,
     });
 
-  it("B-devices-16: the server refuses to start with neither AUTH_TOKEN nor a devices file, and starts with the file alone", async () => {
+  it("B-devices-16: the server starts with neither AUTH_TOKEN nor a devices file, says so, and answers every API route with 401", async () => {
     const env = { VAULT_ROOT: v.root, SECRETS_DIR: secrets, AUTH_TOKEN: "", PORT: "0", PUBLIC_URL: "https://viewer.example" };
-    const refused = await tsNode("src/server.ts", [], env).then(
-      () => null,
-      (err) => err,
-    );
-    expect(refused?.code).toBe(1);
-    expect(refused?.stderr).toMatch(/Neither AUTH_TOKEN nor .*devices\.json/);
-
-    await host.createPairingCode(null, "cli"); // creates the file
     const child = require("child_process").spawn(path.join(__dirname, "..", "node_modules", ".bin", "ts-node"), ["--transpile-only", "src/server.ts"], {
       cwd: path.join(__dirname, ".."),
       env: { ...process.env, ...env },
@@ -486,7 +478,7 @@ describe("startup and CLI", () => {
         const timer = setTimeout(() => reject(new Error(`no start: ${text}`)), 20_000);
         child.stdout.on("data", (d: Buffer) => {
           text += d.toString();
-          if (text.includes("auth:")) {
+          if (text.includes("no devices yet")) {
             clearTimeout(timer);
             resolve(text);
           }
@@ -495,14 +487,18 @@ describe("startup and CLI", () => {
       });
       expect(out).toMatch(/auth: device tokens \(.*\) only/);
       expect(fs.existsSync(path.join(secrets, "server-secret"))).toBe(true);
+      const port = Number(/listening on :(\d+)/.exec(out)![1]);
+      const base = `http://127.0.0.1:${port}`;
+      for (const r of ROUTES) expect((await fetch(`${base}${r.url}`, { method: r.method.toUpperCase() })).status, r.url).toBe(401);
+      expect((await fetch(`${base}/health`)).status).toBe(200);
     } finally {
       child.kill();
     }
   }, 60_000);
 
-  it("B-devices-21: the server refuses to start without a PUBLIC_URL, or with one that isn't a plain http(s) URL", async () => {
+  it("B-devices-21: the server refuses to start with a PUBLIC_URL that isn't a plain http(s) URL (without one it starts: see runtime.test.ts)", async () => {
     await host.createPairingCode(null, "cli");
-    for (const PUBLIC_URL of ["", "viewer.example", "https://mdvju.app@evil.example", "https://viewer.example/?x=1"]) {
+    for (const PUBLIC_URL of ["viewer.example", "https://mdvju.app@evil.example", "https://viewer.example/?x=1"]) {
       const env = { VAULT_ROOT: v.root, SECRETS_DIR: secrets, AUTH_TOKEN: "", PORT: "0", PUBLIC_URL };
       const refused = await tsNode("src/server.ts", [], env).then(
         () => null,

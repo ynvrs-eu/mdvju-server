@@ -2,14 +2,11 @@ import express, { NextFunction, Request, Response } from "express";
 import cors from "cors";
 import { createHash, createHmac, timingSafeEqual } from "crypto";
 import * as fs from "fs";
-import type { AddressInfo } from "net";
-import * as path from "path";
 import { pipeline } from "stream";
-import { sweepStaleTempFiles } from "./atomic-write";
-import { migrateViewerStateDir } from "./viewer-state";
-import { cleanDeviceName, InvalidPairingCode, openRegistry, parseDemoPairing, type DemoPairing, type Device } from "./devices";
+import { cleanDeviceName, InvalidPairingCode, openRegistry, type DemoPairing, type Device, type DeviceRegistry } from "./devices";
 import type { IndexSnapshot, VaultIndex } from "./vault-index";
-import { createSourcesIndex, folderSources, openSources, type Source } from "./sources";
+import { createSourcesIndex, openSources, type Source } from "./sources";
+import { hasEntries } from "./config";
 import { createAttachmentInfo } from "./attachment-info";
 import {
   API_VERSION,
@@ -106,6 +103,20 @@ export interface AppConfig {
    * DEMO_PAIRING_EXPIRES); null or unset everywhere else.
    */
   demoPairing?: DemoPairing | null;
+  /**
+   * The device registry and the /pair rate limiter, when they must outlive
+   * this app: the running server rebuilds the app on every settings change
+   * (runtime.ts), and keeps the in-memory last-seen times and wrong-code
+   * counts across that. Made here when not given (tests).
+   */
+  devices?: DeviceRegistry;
+  pairLimiter?: PairLimiter;
+  /**
+   * The running server sets it: no pairing code without PUBLIC_URL, since
+   * the request's own Host and scheme are a client's to choose (and http
+   * behind a proxy). Off (tests), the link names the URL the request came in on.
+   */
+  requirePublicUrl?: boolean;
   /** Age at which a vault index snapshot gets rebuilt in the background (vault-index.ts); 0 = walk on every call, for tests that edit the vault. */
   indexTtlMs?: number;
 }
@@ -114,15 +125,15 @@ export interface AppConfig {
 type Principal = { kind: "device"; device: Device } | { kind: "shared" };
 
 const PAIR_FAILURES_MAX = 10;
-/** How long a stopping server waits for responses in flight (docker stop waits 10 s). */
-const SHUTDOWN_GRACE_MS = 5_000;
 const PAIR_FAILURE_WINDOW_MS = 60 * 60_000;
 
 /**
  * Wrong pairing codes per client IP (10 an hour, then
  * 429). In memory: a restart forgets it, which is fine at 128 bits a code.
  */
-function createPairLimiter() {
+export type PairLimiter = ReturnType<typeof createPairLimiter>;
+
+export function createPairLimiter() {
   const failures = new Map<string, number[]>();
   const recent = (ip: string): number[] => {
     const now = Date.now();
@@ -152,6 +163,9 @@ class BadRequest extends Error {}
 class Forbidden extends Error {}
 
 class NotFound extends Error {}
+
+/** The request is fine, but the server isn't set up for it (no PUBLIC_URL for a pairing link). */
+class Conflict extends Error {}
 
 const STATUS_FOR: Record<VaultErrorKind, number> = {
   "invalid-path": 400,
@@ -196,25 +210,6 @@ function lookUp(index: VaultIndex, find: (snapshot: IndexSnapshot) => string | n
   return resolveFreshIfUnsure(find, matched, () => index.get(), () => index.fresh().catch(() => null));
 }
 
-/** Whether a folder has any entries; false if it can't be read. */
-function hasEntries(dir: string): boolean {
-  try {
-    return fs.readdirSync(dir).length > 0;
-  } catch {
-    return false;
-  }
-}
-
-/** Whether `p` is `dir` or inside it, by real paths; false if either can't be resolved. */
-function isWithin(p: string, dir: string): boolean {
-  try {
-    const rel = path.relative(fs.realpathSync(dir), fs.realpathSync(p));
-    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-  } catch {
-    return false;
-  }
-}
-
 export function createApp(config: AppConfig) {
   const app = express();
   const sources = openSources(config.vaultRoot, config.extraSources);
@@ -223,9 +218,9 @@ export function createApp(config: AppConfig) {
   const attachments = createAttachmentInfo(vault);
   const sharedToken = config.authToken ?? "";
   const sharedAttachmentKey = deriveAttachmentKey(sharedToken);
-  const devices = openRegistry(config.secretsDir);
+  const devices = config.devices ?? openRegistry(config.secretsDir);
   devices.ensureServerSecret();
-  const pairLimiter = createPairLimiter();
+  const pairLimiter = config.pairLimiter ?? createPairLimiter();
   if (config.trustProxy) app.set("trust proxy", config.trustProxy);
 
   const principal = (res: Response): Principal => res.locals.principal as Principal;
@@ -375,6 +370,7 @@ export function createApp(config: AppConfig) {
   // token may not: it isn't a device that could be revoked afterwards.
   app.post("/pairing-codes", asyncRoute(async (req: Request, res: Response) => {
     const device = requireDevice(res);
+    if (config.requirePublicUrl && !config.publicUrl) throw new Conflict("PUBLIC_URL is not set on the server: it goes into pairing links");
     const name = cleanDeviceName(req.body?.name) || null;
     const { code, expiresAt } = await devices.createPairingCode(name, device.id);
     const backend = (config.publicUrl || `${req.protocol}://${req.get("host")}`).replace(/\/+$/, "");
@@ -671,6 +667,8 @@ export function createApp(config: AppConfig) {
       res.status(400).json({ error: err.message } satisfies ErrorResponse);
     } else if (err instanceof Forbidden) {
       res.status(403).json({ error: err.message } satisfies ErrorResponse);
+    } else if (err instanceof Conflict) {
+      res.status(409).json({ error: err.message } satisfies ErrorResponse);
     } else if (err instanceof NotFound) {
       res.status(404).json({ error: err.message } satisfies ErrorResponse);
     } else if (err instanceof VaultError) {
@@ -686,109 +684,5 @@ export function createApp(config: AppConfig) {
 }
 
 // Only start listening when run directly (`npm start` / `ts-node src/server.ts`),
-// not when imported by tests.
-if (require.main === module) {
-  // No default: a default pointing at the live vault meant a bare
-  // `npm run dev` served (and POST /file/checkbox wrote to) the real vault.
-  // docker-compose.yml sets it to the mounted /vault;
-  // `npm run dev:test` sets it to the fixture runtime vault.
-  const vaultRoot = (process.env.VAULT_ROOT ?? "").trim();
-  if (!vaultRoot) {
-    console.error("VAULT_ROOT is not set: point it at the vault to serve (docker-compose.yml sets /vault; for local work use `npm run dev:test`, the fixture vault)");
-    process.exit(1);
-  }
-  const authToken = process.env.AUTH_TOKEN ?? "";
-  const secretsDir = path.resolve(process.env.SECRETS_DIR ?? "secrets");
-  const port = Number(process.env.PORT ?? 3000);
-
-  // The demo server's reusable pairing code. Off unless
-  // both variables are set; set but invalid stops the server, like
-  // PUBLIC_URL. Never logged: the messages don't contain it.
-  let demoPairing: DemoPairing | null;
-  try {
-    demoPairing = parseDemoPairing(process.env);
-  } catch (err) {
-    console.error((err as Error).message);
-    process.exit(1);
-  }
-
-  // Without AUTH_TOKEN only paired devices get in, so the devices file
-  // must exist (scripts/pair-device.sh creates it): with neither, nobody
-  // could use the backend. The demo server's code pairs without it (its
-  // first pairing creates the file).
-  const devicesFile = path.join(secretsDir, "devices.json");
-  if (!authToken && !demoPairing && !fs.existsSync(devicesFile)) {
-    console.error(`Neither AUTH_TOKEN nor ${devicesFile}: pair a device first (scripts/pair-device.sh creates the file), or set AUTH_TOKEN`);
-    process.exit(1);
-  }
-  // Pairing links name this backend. Without PUBLIC_URL they'd take the
-  // request's Host header and scheme, which a client controls and which is
-  // http behind a proxy, so it's required, as the CLI does.
-  const publicUrl = (process.env.PUBLIC_URL ?? "").trim();
-  if (!/^https?:\/\/[^/?#@\s]+(\/[^?#\s]*)?$/.test(publicUrl)) {
-    console.error("PUBLIC_URL must be the backend's URL as the app reaches it (e.g. https://viewer.example.com): it goes into pairing links");
-    process.exit(1);
-  }
-
-  // A failed move is logged, not fatal: a server that exits here would
-  // crash-loop, and the vault itself is still readable.
-  try {
-    const moved = migrateViewerStateDir(vaultRoot);
-    // Both folders at once means the old one came back (a rollback, or a
-    // device syncing it back): worth a warning.
-    if (moved) (moved.includes(" both ") ? console.warn : console.log)(moved);
-  } catch (err) {
-    console.error(`viewer state: could not move the state folder to .mdvju/: ${(err as Error).message}`);
-  }
-
-  // Every folder under SOURCES_DIR is a note source beside the vault
-  // (src/sources.ts). Read once, here.
-  const sourcesDir = (process.env.SOURCES_DIR ?? "").trim() || undefined;
-  const extraSources = folderSources(sourcesDir);
-  // A mount that appears after startup (a slow NFS share) is missed until
-  // the next restart: say so rather than nothing.
-  if (sourcesDir && extraSources.length === 0) console.log(`sources: no sources found in ${sourcesDir}`);
-  if (sourcesDir && isWithin(sourcesDir, vaultRoot)) {
-    console.warn(`sources: SOURCES_DIR ${sourcesDir} is inside the vault ${vaultRoot}: its notes are indexed twice`);
-  }
-  if (extraSources.length > 0) {
-    console.log(`sources: default=${vaultRoot}, ${extraSources.map((s) => `${s.name}=${s.root}`).join(", ")}`);
-    for (const s of extraSources) {
-      if (fs.existsSync(path.join(vaultRoot, s.name))) console.warn(`sources: the vault's own top-level "${s.name}" is hidden behind the source ${s.root}`);
-      if (isWithin(s.root, vaultRoot) || isWithin(vaultRoot, s.root)) {
-        console.warn(`sources: the source ${s.root} and the vault ${vaultRoot} overlap: notes in both are indexed twice`);
-      }
-      if (!hasEntries(s.root)) console.warn(`sources: the source ${s.root} is empty: the health check ignores it being empty until the server restarts with entries in it`);
-    }
-  }
-
-  // Checkbox writes can happen in any source, so a crash can leave a temp file in any of them.
-  for (const root of [vaultRoot, ...extraSources.map((s) => s.root)]) {
-    const swept = sweepStaleTempFiles(root);
-    if (swept.length > 0) console.log(`removed ${swept.length} stale temp file(s): ${swept.join(", ")}`);
-  }
-
-  const corsOrigin = (process.env.CORS_ORIGIN ?? "").trim() || undefined;
-  const app = createApp({ vaultRoot, extraSources, authToken, secretsDir, publicUrl, trustProxy: process.env.TRUST_PROXY, corsOrigin, demoPairing });
-  const server = app.listen(port, () => {
-    console.log(`mdvju backend listening on :${(server.address() as AddressInfo).port}, vault=${vaultRoot}`);
-    console.log(`auth: device tokens (${devicesFile})${authToken ? " and the shared AUTH_TOKEN (transition)" : " only"}`);
-    if (demoPairing) {
-      const until = new Date(demoPairing.expiresAt).toISOString();
-      const state = Date.now() < demoPairing.expiresAt ? `on until ${until}` : `expired at ${until}, refused`;
-      console.log(`demo pairing code: ${state}, at most ${demoPairing.maxDevices} demo devices`);
-    }
-  });
-  // Node as PID 1 (a container without init) ignores SIGTERM, so `docker
-  // stop` waited 10 s and killed it. Now: no new
-  // connections, the responses in flight finish (Node closes idle
-  // keep-alive connections itself), then exit; after SHUTDOWN_GRACE_MS
-  // exit anyway, within docker's 10 s. Writes are a temp
-  // file renamed into place, so even that loses nothing. A second signal
-  // kills at once (`once`).
-  const shutdown = () => {
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), SHUTDOWN_GRACE_MS).unref();
-  };
-  for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, shutdown);
-}
+// not when imported by tests. The startup itself is in runtime.ts.
+if (require.main === module) void import("./runtime").then((m) => m.main());

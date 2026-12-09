@@ -1,0 +1,158 @@
+import express, { type NextFunction, type Request, type Response } from "express";
+import type { AddressInfo } from "net";
+import * as path from "path";
+import { sweepStaleTempFiles } from "./atomic-write";
+import { ConfigError, resolveConfig, type Env, type ResolvedConfig } from "./config";
+import { openRegistry, type DeviceRegistry } from "./devices";
+import { createApp, createPairLimiter } from "./server";
+import { openSettingsStore, SettingsFileError, type SettingsFile, type SettingsStore } from "./settings";
+import { migrateViewerStateDir } from "./viewer-state";
+
+/**
+ * The running server: one long-lived outer Express app in front of the API
+ * app (server.ts createApp), which is rebuilt from the settings on every
+ * change and swapped in. Requests in flight finish on the old API app;
+ * new ones go to the new one. So a settings change from the admin UI
+ * applies without a restart.
+ *
+ * What must survive a swap is made here, once, and handed to every API
+ * app: the device registry (in-memory last-seen times) and the /pair rate
+ * limiter (wrong-code counts).
+ */
+
+export interface RuntimeOptions {
+  /** Passed to createApp (tests: 0, so the index sees every change). */
+  indexTtlMs?: number;
+  log?: (line: string) => void;
+  warn?: (line: string) => void;
+}
+
+export interface Runtime {
+  app: express.Express;
+  /** The configuration in force. */
+  config(): ResolvedConfig;
+  settings: SettingsStore;
+  devices: DeviceRegistry;
+  /**
+   * Changes the settings file and applies the result: `change` gets a copy
+   * of the file and returns the new contents. The new configuration is
+   * resolved before anything is written, so an invalid value throws
+   * ConfigError and changes nothing; otherwise the file is written and the
+   * API app swapped. Returns the new configuration.
+   */
+  save(change: (file: SettingsFile) => SettingsFile): Promise<ResolvedConfig>;
+}
+
+export function createRuntime(env: Env, options: RuntimeOptions = {}): Runtime {
+  const log = options.log ?? console.log;
+  const warn = options.warn ?? console.warn;
+  // Both throw (ConfigError, SettingsFileError) for main to report.
+  const secretsDir = path.resolve(env.SECRETS_DIR ?? "secrets");
+  const settings = openSettingsStore(secretsDir);
+  let resolved = resolveConfig(env, settings.read());
+  const devices = openRegistry(resolved.secretsDir);
+  const pairLimiter = createPairLimiter();
+
+  const build = (r: ResolvedConfig) =>
+    createApp({
+      vaultRoot: r.vaultRoot,
+      extraSources: r.extraSources,
+      authToken: r.authToken,
+      secretsDir: r.secretsDir,
+      publicUrl: r.publicUrl,
+      trustProxy: r.trustProxy,
+      corsOrigin: r.corsOrigin,
+      demoPairing: r.demoPairing,
+      devices,
+      pairLimiter,
+      requirePublicUrl: true,
+      indexTtlMs: options.indexTtlMs,
+    });
+
+  let api = build(resolved);
+  const app = express();
+  const applyTrustProxy = (r: ResolvedConfig) => app.set("trust proxy", r.trustProxy ?? false);
+  applyTrustProxy(resolved);
+  app.use((req: Request, res: Response, next: NextFunction) => api(req, res, next));
+
+  return {
+    app,
+    config: () => resolved,
+    settings,
+    devices,
+    async save(change) {
+      const next = await settings.update((file) => {
+        const data = change(file);
+        return { data, result: resolveConfig(env, data) };
+      });
+      api = build(next);
+      applyTrustProxy(next);
+      resolved = next;
+      for (const w of next.warnings) warn(w);
+      return next;
+    },
+  };
+}
+
+/** How long a stopping server waits for responses in flight (docker stop waits 10 s). */
+const SHUTDOWN_GRACE_MS = 5_000;
+
+/** The server's startup: `npm start`, the container's CMD. */
+export function main(env: Env = process.env): void {
+  let runtime: Runtime;
+  try {
+    runtime = createRuntime(env);
+  } catch (err) {
+    if (!(err instanceof ConfigError) && !(err instanceof SettingsFileError)) throw err;
+    console.error(err.message);
+    process.exit(1);
+  }
+  const config = runtime.config();
+  for (const line of config.notes) console.log(line);
+  for (const line of config.warnings) console.warn(line);
+
+  // A failed move is logged, not fatal: a server that exits here would
+  // crash-loop, and the vault itself is still readable.
+  try {
+    const moved = migrateViewerStateDir(config.vaultRoot);
+    // Both folders at once means the old one came back (a rollback, or a
+    // device syncing it back): worth a warning.
+    if (moved) (moved.includes(" both ") ? console.warn : console.log)(moved);
+  } catch (err) {
+    console.error(`viewer state: could not move the state folder to .mdvju/: ${(err as Error).message}`);
+  }
+
+  // Checkbox writes can happen in any source, so a crash can leave a temp file in any of them.
+  for (const root of [config.vaultRoot, ...config.extraSources.map((s) => s.root)]) {
+    const swept = sweepStaleTempFiles(root);
+    if (swept.length > 0) console.log(`removed ${swept.length} stale temp file(s): ${swept.join(", ")}`);
+  }
+
+  const server = runtime.app.listen(config.port, () => {
+    console.log(`mdvju backend listening on :${(server.address() as AddressInfo).port}, vault=${config.vaultRoot}`);
+    console.log(`auth: device tokens (${runtime.devices.file})${config.authToken ? " and the shared AUTH_TOKEN (transition)" : " only"}`);
+    if (config.demoPairing) {
+      const until = new Date(config.demoPairing.expiresAt).toISOString();
+      const state = Date.now() < config.demoPairing.expiresAt ? `on until ${until}` : `expired at ${until}, refused`;
+      console.log(`demo pairing code: ${state}, at most ${config.demoPairing.maxDevices} demo devices`);
+    }
+    // Without a device or a token every API route answers 401: the
+    // server never runs open, it just serves nothing yet.
+    if (!config.authToken && !config.demoPairing && runtime.devices.list().every((d) => d.revokedAt !== null)) {
+      console.log("no devices yet: pair one with scripts/pair-device.sh");
+    }
+    if (!config.publicUrl) console.warn("PUBLIC_URL is not set: no pairing code can be made until it is");
+  });
+  // Node as PID 1 (a container without init) ignores SIGTERM, so `docker
+  // stop` waited 10 s and killed it. Now: no new
+  // connections, the responses in flight finish (Node closes idle
+  // keep-alive connections itself), then exit; after SHUTDOWN_GRACE_MS
+  // exit anyway, within docker's 10 s. Writes are a temp
+  // file renamed into place, so even that loses nothing. A second signal
+  // kills at once (`once`).
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), SHUTDOWN_GRACE_MS).unref();
+  };
+  for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, shutdown);
+}

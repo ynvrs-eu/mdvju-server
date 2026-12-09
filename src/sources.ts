@@ -48,6 +48,49 @@ export function folderSources(sourcesDir: string | undefined, warn: (message: st
   return sources.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
+const SOURCE_NAME_MAX = 60;
+
+/**
+ * Why a source name can't be used, or null if it can: the name is the
+ * top-level folder the app shows, so it must be one path segment the path
+ * rules accept (no "/", "\\", leading "."), not empty, at most 60
+ * characters, without control or format characters (the device-name rules).
+ */
+export function sourceNameProblem(name: string): string | null {
+  if (name.trim() === "") return "a source needs a name";
+  if (name !== name.trim()) return "a source's name may not start or end with a space";
+  if (/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(name)) return "a source's name may not contain control characters";
+  if (/[/\\]/.test(name)) return 'a source\'s name may not contain "/" or "\\"';
+  if (name.startsWith(".")) return 'a source\'s name may not start with "."';
+  if (Array.from(name).length > SOURCE_NAME_MAX) return `a source's name may be at most ${SOURCE_NAME_MAX} characters`;
+  return null;
+}
+
+/**
+ * The folder a "folder" source entry names: a subfolder of `sourcesDir`,
+ * one level, which must stay inside `sourcesDir` once symlinks are
+ * resolved. Returns its path, or why it can't be used.
+ */
+export function folderSourceRoot(sourcesDir: string | undefined, folder: unknown): { root: string } | { problem: string } {
+  if (!sourcesDir) return { problem: "SOURCES_DIR is not set" };
+  if (typeof folder !== "string" || folder === "" || folder === "." || folder === ".." || /[/\\\0]/.test(folder)) {
+    return { problem: `not a folder name inside SOURCES_DIR: ${JSON.stringify(folder)}` };
+  }
+  const root = path.join(sourcesDir, folder);
+  let real: string;
+  let realDir: string;
+  try {
+    realDir = fs.realpathSync(sourcesDir);
+    real = fs.realpathSync(root);
+  } catch {
+    return { problem: `the folder ${root} doesn't exist` };
+  }
+  const rel = path.relative(realDir, real);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return { problem: `the folder ${root} leads outside ${sourcesDir}` };
+  if (!statOrNull(real)?.isDirectory()) return { problem: `${root} is not a folder` };
+  return { root };
+}
+
 function statOrNull(p: string): fs.Stats | null {
   try {
     return fs.statSync(p);

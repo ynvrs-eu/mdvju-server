@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { writeFileAtomic } from "./atomic-write";
+import { createFileLock, type LockOptions } from "./file-lock";
 
 /**
  * The device registry:
@@ -23,9 +24,8 @@ import { writeFileAtomic } from "./atomic-write";
  * to it, which the backend and the CLI both take (without it, the backend's hourly last-seen write could read the file,
  * the CLI revoke a device, and the backend rename its older copy over the
  * revoke). The lock is made with O_EXCL; a writer waits for it, without
- * blocking the event loop, up to LOCK_TIMEOUT_MS, and one older than
- * LOCK_STALE_MS (its writer died) is removed, by one writer only
- * (breakStaleLock, R1). Readers don't take it: every writer replaces the file by
+ * blocking the event loop, up to a few seconds, and a stale one (its writer died) is removed, by one
+ * writer only (file-lock.ts). Readers don't take it: every writer replaces the file by
  * renaming, so a read sees the old or the new file, never half of one.
  *
  * `lastSeenAt` is kept in memory per request and written to the file at
@@ -39,10 +39,6 @@ import { writeFileAtomic } from "./atomic-write";
 export const PAIRING_CODE_TTL_MS = 10 * 60_000;
 const LAST_SEEN_WRITE_INTERVAL_MS = 60 * 60_000;
 const DEVICE_NAME_MAX = 60;
-/** How long a writer waits for the lock before it gives up (an error, nothing written). */
-const LOCK_TIMEOUT_MS = 5_000;
-/** A lock this old is from a writer that died mid-write: a write takes milliseconds. */
-const LOCK_STALE_MS = 15_000;
 
 export interface Device {
   id: string;
@@ -174,22 +170,14 @@ function parseRegistry(text: string): RegistryFile {
 
 export type DeviceRegistry = ReturnType<typeof openRegistry>;
 
-/** The devices file is locked by another writer for longer than LOCK_TIMEOUT_MS. */
+/** The devices file is locked by another writer for longer than the lock timeout (file-lock.ts). */
 export class RegistryBusy extends Error {
   constructor(file: string) {
     super(`${file} is being written by another process; try again`);
   }
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-export interface RegistryOptions {
-  /** Called once per write that has to wait for another writer's lock (the CLI says so). */
-  onLockWait?: () => void;
-  lockTimeoutMs?: number;
-  /** Tests only: runs after a lock was found stale, before it is broken (forces the R1 race). */
-  beforeStaleBreak?: () => void;
-}
+export type RegistryOptions = LockOptions;
 
 export function openRegistry(secretsDir: string, now: () => number = () => Date.now(), options: RegistryOptions = {}) {
   const file = path.join(secretsDir, "devices.json");
@@ -200,17 +188,7 @@ export function openRegistry(secretsDir: string, now: () => number = () => Date.
   const lastSeen = new Map<string, number>();
   /** Devices whose last-seen write is under way: requests meanwhile don't start another. */
   const touching = new Set<string>();
-  /** What this writer put in the lock file while it holds the lock, else null. */
-  let heldToken: string | null = null;
-
-  /** Whether the lock file is still the one this writer made: not broken as stale and taken by another. */
-  function holdsLock(): boolean {
-    try {
-      return heldToken !== null && fs.readFileSync(lockFile, "utf-8") === heldToken;
-    } catch {
-      return false;
-    }
-  }
+  const { withLock, holdsLock } = createFileLock(lockFile, () => new RegistryBusy(file), options);
 
   /**
    * The file as it is now: re-read only when its inode, size or mtime
@@ -236,92 +214,6 @@ export function openRegistry(secretsDir: string, now: () => number = () => Date.
       cache = { version, data };
     }
     return cache.data;
-  }
-
-  /**
-   * Breaks a lock found stale (its writer died), if it's still that lock.
-   * Two writers can find the same lock stale at once; the
-   * first breaks it and takes a new lock, and the second must not remove
-   * that one. So the lock is moved aside under a name of this writer's
-   * own (rename is atomic: only one writer gets it), and removed only if
-   * it is the lock that was judged stale: the same inode and still stale
-   * (a freed inode number is often reused at once, so the inode alone
-   * isn't enough). A newer lock moved aside by mistake is linked back
-   * (link never replaces a file). If that fails because a third writer took the lock meanwhile, the
-   * first holder has lost it: it finds out before it writes (holdsLock in
-   * updateLocked) and writes nothing.
-   */
-  function breakStaleLock(staleIno: number): void {
-    const aside = `${lockFile}.${process.pid}.${randomBytes(4).toString("hex")}`;
-    try {
-      fs.renameSync(lockFile, aside);
-    } catch {
-      return; // already broken or released by someone else
-    }
-    try {
-      const moved = fs.statSync(aside);
-      if (moved.ino === staleIno && Date.now() - moved.mtimeMs > LOCK_STALE_MS) {
-        console.error(`removed a stale lock ${lockFile}`);
-      } else {
-        fs.linkSync(aside, lockFile);
-      }
-    } catch {
-      // A new lock is in place already (EEXIST): leave it.
-    } finally {
-      fs.rmSync(aside, { force: true });
-    }
-  }
-
-  /**
-   * Runs `fn` holding the lock file. Throws RegistryBusy if another
-   * writer holds it too long. The wait is async (it used to
-   * block the event loop, so every request, for up to 5 s); taking the
-   * lock, `fn` and the release run without a break, so two writes in one
-   * process never interleave either.
-   */
-  async function withLock<T>(fn: () => T): Promise<T> {
-    const deadline = Date.now() + (options.lockTimeoutMs ?? LOCK_TIMEOUT_MS);
-    let waited = false;
-    fs.mkdirSync(secretsDir, { recursive: true });
-    const token = `${process.pid}:${randomBytes(8).toString("hex")}`;
-    for (;;) {
-      try {
-        const fd = fs.openSync(lockFile, "wx", 0o600);
-        try {
-          fs.writeSync(fd, token);
-        } finally {
-          fs.closeSync(fd);
-        }
-        break;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      }
-      let lock: fs.Stats;
-      try {
-        lock = fs.statSync(lockFile);
-      } catch {
-        continue; // released between the open and the stat
-      }
-      if (Date.now() - lock.mtimeMs > LOCK_STALE_MS) {
-        options.beforeStaleBreak?.();
-        breakStaleLock(lock.ino);
-        continue;
-      }
-      if (Date.now() >= deadline) throw new RegistryBusy(file);
-      if (!waited) {
-        waited = true;
-        options.onLockWait?.();
-      }
-      await sleep(10);
-    }
-    heldToken = token;
-    try {
-      return fn();
-    } finally {
-      // Only our own lock: one broken as stale may be another writer's now (RL1).
-      if (holdsLock()) fs.rmSync(lockFile, { force: true });
-      heldToken = null;
-    }
   }
 
   /**
