@@ -66,6 +66,19 @@ export class ConfigError extends Error {}
 const PUBLIC_URL_RE = /^https?:\/\/[^/?#@\s]+(\/[^?#\s]*)?$/;
 export const PUBLIC_URL_MESSAGE = "PUBLIC_URL must be the backend's URL as the app reaches it (e.g. https://viewer.example.com): it goes into pairing links";
 
+/**
+ * Whether a URL the pattern accepts also parses (`https://a:99999` doesn't):
+ * the admin page compares origins with `new URL`, and one that can't be
+ * parsed would refuse every form.
+ */
+function parsesAsUrl(value: string): boolean {
+  try {
+    return new URL(value).origin !== "null";
+  } catch {
+    return false;
+  }
+}
+
 /** Whether an env var counts as set: non-empty once trimmed. */
 export function envSet(env: Env, key: string): boolean {
   return (env[key] ?? "").trim() !== "";
@@ -144,7 +157,7 @@ export function resolveConfig(env: Env, file: SettingsFile): ResolvedConfig {
   // Pairing links name this backend. Not needed to start: until it's set,
   // no pairing code can be made (the admin UI and the CLI refuse).
   const publicUrl = values.PUBLIC_URL || undefined;
-  if (publicUrl !== undefined && !PUBLIC_URL_RE.test(publicUrl)) throw new ConfigError(PUBLIC_URL_MESSAGE);
+  if (publicUrl !== undefined && !(PUBLIC_URL_RE.test(publicUrl) && parsesAsUrl(publicUrl))) throw new ConfigError(PUBLIC_URL_MESSAGE);
   const trustProxy = values.TRUST_PROXY || undefined;
   if (trustProxy !== undefined) checkTrustProxy(trustProxy);
   const corsOrigin = values.CORS_ORIGIN || undefined;

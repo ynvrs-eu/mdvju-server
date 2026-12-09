@@ -112,6 +112,40 @@ export function sameOrigin(req: Request, publicUrl: string | undefined): boolean
   return host !== undefined && new URL(given).host === host;
 }
 
+/** The origin this request's form was sent from (Origin, else Referer), or null. */
+export function requestOrigin(req: Request): string | null {
+  return originOf(req.get("origin")) ?? originOf(req.get("referer"));
+}
+
+/**
+ * Why saving `publicUrl` from this request would lock the admin out, or
+ * null: forms are accepted only from PUBLIC_URL's origin, so a value whose
+ * origin isn't the one this page is open at (http behind a TLS proxy, a
+ * typo) refuses every form after it. `confirmed` is the admin's explicit
+ * "I'll use the page at that address from now on".
+ */
+export function publicUrlLockout(req: Request, publicUrl: string, confirmed: boolean): string | null {
+  if (publicUrl === "" || confirmed) return null;
+  const target = originOf(publicUrl);
+  const here = requestOrigin(req);
+  if (target === null || here === null || target === here) return null;
+  return `This page is open at ${here}, but the address would be ${target}. The admin page accepts forms only from that address, so every form after this one would be refused. Open the admin page at ${target} and save it there, or tick "I'll open the admin page at that address".`;
+}
+
+/** The checkbox that confirms a PUBLIC_URL other than the page's own address. */
+export const publicUrlConfirmField = html`<label class="check"><input type="checkbox" name="publicUrlConfirmed" value="1"> I'll open the admin page at that address from now on</label>`;
+
+/**
+ * The address to suggest for PUBLIC_URL: this request's host, over https
+ * unless it's this machine (behind a TLS proxy without TRUST_PROXY the
+ * request looks like http, and the app needs https anyway).
+ */
+export function suggestedPublicUrl(req: Request): string {
+  const host = req.get("host") ?? "localhost";
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(req.hostname);
+  return `${req.secure || !local ? "https" : "http"}://${host}`;
+}
+
 const CSP = "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 function retryPage(res: Response, wait: number, title: string): void {
@@ -149,6 +183,32 @@ export function createAdminRouter(ctx: AdminContext, pages: AdminRoutes[] = []):
   const router = express.Router();
   const { store, sessions, limiter, runtime } = ctx;
   const forms = express.urlencoded({ extended: false, limit: "16kb", parameterLimit: 50 });
+  const parseForm = (req: Request, res: Response) =>
+    new Promise<void>((resolve, reject) => forms(req, res, (err?: unknown) => (err ? reject(err) : resolve())));
+
+  /**
+   * Checks a password whose attempt the limiter already counted: forgiven
+   * when right, and when the server was too busy to check it (HashBusy,
+   * rethrown for the 503 page): congestion is no strike against the user.
+   */
+  const verifyOrForgive = async (ip: string, password: string, hash: string): Promise<boolean> => {
+    try {
+      const ok = await verifyPassword(password, hash);
+      if (ok) limiter.forgive(ip);
+      return ok;
+    } catch (err) {
+      if (err instanceof HashBusy) limiter.forgive(ip);
+      throw err;
+    }
+  };
+
+  // A password change, also one made with scripts/admin-password.sh, resets
+  // the limiter: the owner who just reset the password can sign in at once.
+  let knownEpoch: number | null = null;
+  const noticePasswordChange = (epoch: number | null) => {
+    if (knownEpoch !== null && epoch !== knownEpoch) limiter.reset();
+    knownEpoch = epoch;
+  };
 
   // The setup code: made when there's no password yet, kept in memory
   // only, printed to the log. A new one on every start until setup is done.
@@ -182,6 +242,7 @@ export function createAdminRouter(ctx: AdminContext, pages: AdminRoutes[] = []):
   // Where the password file stands decides which pages exist.
   router.use((req: Request, res: Response, next: NextFunction) => {
     const state = store.state();
+    noticePasswordChange(state.kind === "set" ? state.record.sessionEpoch : null);
     if (state.kind === "broken") {
       send(res, 500, {
         title: "Admin unavailable",
@@ -206,7 +267,7 @@ export function createAdminRouter(ctx: AdminContext, pages: AdminRoutes[] = []):
   const publicUrlEditable = () => runtime.config().origins.PUBLIC_URL !== "env";
 
   const setupPage = (req: Request, res: Response, status: number, error: string | null = null) => {
-    const suggested = field(req, "publicUrl") || runtime.config().publicUrl || `${req.protocol}://${req.get("host") ?? "localhost"}`;
+    const suggested = field(req, "publicUrl") || runtime.config().publicUrl || suggestedPublicUrl(req);
     send(res, status, {
       title: "Set up the admin password",
       error,
@@ -218,7 +279,8 @@ ${cookieWillStick(req) ? "" : html`<p class="error">This page isn't on HTTPS: th
 <label>New password again <input type="password" name="confirm" autocomplete="new-password" required></label>
 ${
   publicUrlEditable()
-    ? html`<label>Server address (PUBLIC_URL) <small>The HTTPS address your phone reaches this server at. It goes into pairing links.</small><input type="url" name="publicUrl" value="${suggested}"></label>`
+    ? html`<label>Server address (PUBLIC_URL) <small>The HTTPS address your phone reaches this server at. It goes into pairing links, and the admin page accepts forms only from it.</small><input type="url" name="publicUrl" value="${suggested}"></label>
+${error && error.startsWith("This page is open at") ? publicUrlConfirmField : ""}`
     : html`<p>Server address: <code>${runtime.config().publicUrl}</code> <small>(set in .env)</small></p>`
 }
 <button>Set password</button></form>`,
@@ -231,21 +293,24 @@ ${
     "/setup",
     asyncHandler(async (req: Request, res: Response) => {
       const ip = req.ip ?? "";
-      const wait = limiter.retryAfter(ip);
-      if (wait > 0) return retryPage(res, wait, "Set up the admin password");
       if (!sameOrigin(req, runtime.config().publicUrl)) return forbidden(res);
-      await new Promise<void>((resolve, reject) => forms(req, res, (err?: unknown) => (err ? reject(err) : resolve())));
+      await parseForm(req, res);
+      // Checked and counted in one step, after the body is in (limiter.ts).
+      const wait = limiter.attempt(ip);
+      if (wait > 0) return retryPage(res, wait, "Set up the admin password");
       if (!sameSecret(field(req, "code"), currentSetupCode())) {
-        limiter.fail(ip);
         ctx.warn(`admin: wrong setup code from ${ip}`);
         return setupPage(req, res, 401, "That setup code is wrong. Copy it from the server's log.");
       }
+      limiter.forgive(ip);
       const password = field(req, "password");
       const problem = passwordProblem(password);
       if (problem) return setupPage(req, res, 400, problem);
       if (password !== field(req, "confirm")) return setupPage(req, res, 400, "The two passwords differ.");
       const publicUrl = field(req, "publicUrl").trim();
       if (publicUrlEditable()) {
+        const lockout = publicUrlLockout(req, publicUrl, field(req, "publicUrlConfirmed") === "1");
+        if (lockout) return setupPage(req, res, 400, lockout);
         try {
           const file = runtime.settings.read();
           resolveConfig(ctx.env, { ...file, settings: { ...file.settings, publicUrl } });
@@ -296,18 +361,18 @@ ${
     "/login",
     asyncHandler(async (req: Request, res: Response) => {
       const ip = req.ip ?? "";
-      const wait = limiter.retryAfter(ip);
-      if (wait > 0) return retryPage(res, wait, "Sign in");
       if (!sameOrigin(req, runtime.config().publicUrl)) return forbidden(res);
-      await new Promise<void>((resolve, reject) => forms(req, res, (err?: unknown) => (err ? reject(err) : resolve())));
+      await parseForm(req, res);
       const state = store.state();
       if (state.kind !== "set") {
         res.redirect(303, "/admin/setup");
         return;
       }
-      // Counted before the check, forgiven if right: see limiter.forgive.
-      limiter.fail(ip);
-      if (!(await verifyPassword(field(req, "password"), state.record.hash))) {
+      // Checked and counted in one step, after the body is in; forgiven if
+      // right (limiter.ts).
+      const wait = limiter.attempt(ip);
+      if (wait > 0) return retryPage(res, wait, "Sign in");
+      if (!(await verifyOrForgive(ip, field(req, "password"), state.record.hash))) {
         ctx.warn(`admin: failed sign-in from ${ip}`);
         return loginPage(req, res, 401, "Wrong password.");
       }
@@ -369,10 +434,9 @@ ${
     "/password",
     asyncHandler(async (req: Request, res: Response) => {
       const ip = req.ip ?? "";
-      const wait = limiter.retryAfter(ip);
+      const wait = limiter.attempt(ip);
       if (wait > 0) return retryPage(res, wait, "Change the admin password");
-      limiter.fail(ip);
-      if (!(await verifyPassword(field(req, "current"), signedIn(res).record.hash))) {
+      if (!(await verifyOrForgive(ip, field(req, "current"), signedIn(res).record.hash))) {
         ctx.warn(`admin: wrong current password from ${ip}`);
         return passwordPage(res, 401, "The current password is wrong.");
       }
@@ -404,9 +468,16 @@ ${
       send(res, 503, { title: "Busy", body: html`<p>Too many sign-ins at once. Try again in a moment.</p>` });
       return;
     }
-    const status = (err as { status?: number; type?: string }).type === "entity.too.large" ? 413 : 500;
+    // A client's error (a body too large or malformed, too many fields, a
+    // bad charset, an aborted request) keeps its 4xx and logs nothing: an
+    // unauthenticated client mustn't be able to flood the log with stacks.
+    const given = (err as { status?: unknown; statusCode?: unknown }).status ?? (err as { statusCode?: unknown }).statusCode;
+    const status = typeof given === "number" && given >= 400 && given < 500 ? given : 500;
     if (status === 500) ctx.warn(`admin: ${(err as Error).stack ?? String(err)}`);
-    send(res, status, { title: status === 413 ? "Too large" : "Something went wrong", body: html`<p>The server's log has the details. <a href="/admin">Back</a></p>` });
+    send(res, status, {
+      title: status === 413 ? "Too large" : status === 500 ? "Something went wrong" : "Bad request",
+      body: html`<p>${status === 500 ? "The server's log has the details. " : ""}<a href="/admin">Back</a></p>`,
+    });
   });
 
   return router;

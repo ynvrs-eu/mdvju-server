@@ -49,6 +49,7 @@ describe("resolveConfig", () => {
   it("refuses invalid values with the startup messages, whether from env or the file", () => {
     for (const [env, file, message] of [
       [{ PUBLIC_URL: "viewer.example" }, {}, PUBLIC_URL_MESSAGE],
+      [{}, { publicUrl: "https://viewer.example:99999" }, PUBLIC_URL_MESSAGE],
       [{}, { publicUrl: "https://a@b.example" }, PUBLIC_URL_MESSAGE],
       [{ TRUST_PROXY: "true" }, {}, "TRUST_PROXY is not valid"],
       [{}, { trustProxy: "true" }, "TRUST_PROXY is not valid"],

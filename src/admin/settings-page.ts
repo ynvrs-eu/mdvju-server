@@ -5,7 +5,7 @@ import { ConfigError, EDITABLE, type EditableKey, type ResolvedConfig } from "..
 import { SettingsFileError, type StoredSettings } from "../settings";
 import { html, type SafeHtml } from "./html";
 import { csrfField } from "./layout";
-import { asyncHandler, field, sendSignedIn, signedIn, type AdminContext } from "./router";
+import { asyncHandler, field, publicUrlConfirmField, publicUrlLockout, sendSignedIn, signedIn, type AdminContext } from "./router";
 import { when } from "./devices-page";
 
 /**
@@ -57,12 +57,12 @@ function originNote(config: ResolvedConfig, key: EditableKey): SafeHtml {
 }
 
 /** A text field for a setting, or its value read-only when env sets it. */
-function textField(config: ResolvedConfig, key: EditableKey, name: string): SafeHtml {
+function textField(config: ResolvedConfig, key: EditableKey, name: string, posted?: string): SafeHtml {
   const help = HELP[key];
   if (locked(config, key)) {
     return html`<div><strong>${LABELS[key]}</strong><br><code>${config.values[key]}</code><br>${originNote(config, key)}</div>`;
   }
-  return html`<label>${LABELS[key]} ${originNote(config, key)}${help ? html`<small>${help}</small>` : ""}<input type="text" name="${name}" value="${config.values[key]}" autocomplete="off"></label>`;
+  return html`<label>${LABELS[key]} ${originNote(config, key)}${help ? html`<small>${help}</small>` : ""}<input type="text" name="${name}" value="${posted ?? config.values[key]}" autocomplete="off"></label>`;
 }
 
 export function settingsPages(router: Router, ctx: AdminContext): void {
@@ -89,6 +89,8 @@ export function settingsPages(router: Router, ctx: AdminContext): void {
   const page = (req: Request, res: Response, status: number, error: string | null = null) => {
     const config = runtime.config();
     const csrf = signedIn(res).session.csrf;
+    // A refused save shows what was typed, not the value in force.
+    const posted = (name: string): string | undefined => (req.method === "POST" && req.body && name in req.body ? field(req, name) : undefined);
     const tokenSet = config.authToken !== "";
     const demo = config.demoPairing;
     sendSignedIn(res, status, {
@@ -99,9 +101,10 @@ export function settingsPages(router: Router, ctx: AdminContext): void {
       body: html`<p>Values set in <code>.env</code> win over the ones saved here and are shown locked. A change here applies at once, no restart.</p>
 <h2>Address and network</h2>
 <form method="post" action="/admin/settings/general" class="stack">${csrfField(csrf)}
-${textField(config, "PUBLIC_URL", "publicUrl")}
-${textField(config, "TRUST_PROXY", "trustProxy")}
-${textField(config, "CORS_ORIGIN", "corsOrigin")}
+${textField(config, "PUBLIC_URL", "publicUrl", posted("publicUrl"))}
+${error?.startsWith("This page is open at") ? publicUrlConfirmField : ""}
+${textField(config, "TRUST_PROXY", "trustProxy", posted("trustProxy"))}
+${textField(config, "CORS_ORIGIN", "corsOrigin", posted("corsOrigin"))}
 ${["PUBLIC_URL", "TRUST_PROXY", "CORS_ORIGIN"].every((k) => locked(config, k as EditableKey)) ? "" : html`<div><button>Save</button></div>`}</form>
 
 <h2>${LABELS.AUTH_TOKEN}</h2>
@@ -126,8 +129,8 @@ ${
     ? html`<div><strong>${LABELS.DEMO_PAIRING_CODE}</strong><br>${originNote(config, "DEMO_PAIRING_CODE")}</div>`
     : html`<label>${LABELS.DEMO_PAIRING_CODE} ${originNote(config, "DEMO_PAIRING_CODE")}<small>At least 16 random bytes, base64url. Empty: keep the current one.</small><input type="password" name="demoPairingCode" autocomplete="off"></label>`
 }
-${textField(config, "DEMO_PAIRING_EXPIRES", "demoPairingExpires")}
-${textField(config, "DEMO_MAX_DEVICES", "demoMaxDevices")}
+${textField(config, "DEMO_PAIRING_EXPIRES", "demoPairingExpires", posted("demoPairingExpires"))}
+${textField(config, "DEMO_MAX_DEVICES", "demoMaxDevices", posted("demoMaxDevices"))}
 <div class="actions"><button>Save demo settings</button></div></form>
 ${
   demo && !locked(config, "DEMO_PAIRING_CODE") && !locked(config, "DEMO_PAIRING_EXPIRES")
@@ -166,6 +169,11 @@ ${
   router.post(
     "/settings/general",
     asyncHandler(async (req: Request, res: Response) => {
+      const publicUrl = field(req, "publicUrl").trim();
+      if (!locked(runtime.config(), "PUBLIC_URL") && publicUrl !== runtime.config().values.PUBLIC_URL) {
+        const lockout = publicUrlLockout(req, publicUrl, field(req, "publicUrlConfirmed") === "1");
+        if (lockout) return page(req, res, 400, lockout);
+      }
       const ok = await attempt(req, res, () =>
         saveSettings({ PUBLIC_URL: field(req, "publicUrl"), TRUST_PROXY: field(req, "trustProxy"), CORS_ORIGIN: field(req, "corsOrigin") }),
       );

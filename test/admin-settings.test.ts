@@ -83,8 +83,28 @@ describe("validation", () => {
     const badProxy = await form("/admin/settings/general", { publicUrl: ORIGIN, trustProxy: "true" });
     expect(badProxy.status).toBe(400);
     expect(badProxy.text).toContain("TRUST_PROXY is not valid");
+    // Passes the pattern but isn't a URL: would refuse every form after it.
+    const badPort = await form("/admin/settings/general", { publicUrl: "https://admin.example:99999", publicUrlConfirmed: "1" });
+    expect(badPort.status).toBe(400);
+    expect(badPort.text).toContain("PUBLIC_URL must be");
     expect(h.rt.config()).toBe(before);
     expect(fs.readFileSync(settingsFile(), "utf-8")).toBe(fileBefore);
+  });
+
+  it("a PUBLIC_URL other than the page's own address needs the explicit tick, and the typed value stays in the form", async () => {
+    fs.writeFileSync(settingsFile(), JSON.stringify({ version: 1, settings: { publicUrl: ORIGIN } }));
+    await start({ PUBLIC_URL: "" });
+    const refused = await form("/admin/settings/general", { publicUrl: "https://typo.example" });
+    expect(refused.status).toBe(400);
+    expect(refused.text).toContain("This page is open at https://admin.example, but the address would be https://typo.example");
+    expect(refused.text).toContain('name="publicUrlConfirmed"');
+    expect(refused.text).toContain('value="https://typo.example"');
+    expect(h.rt.config().publicUrl).toBe(ORIGIN);
+    // Other settings save as before while PUBLIC_URL stays the same.
+    expect((await form("/admin/settings/general", { publicUrl: ORIGIN, corsOrigin: "http://localhost:8081" })).status).toBe(303);
+    const ticked = await form("/admin/settings/general", { publicUrl: "https://new.example", publicUrlConfirmed: "1" });
+    expect(ticked.status).toBe(303);
+    expect(h.rt.config().publicUrl).toBe("https://new.example");
   });
 });
 

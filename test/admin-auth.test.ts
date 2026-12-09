@@ -6,8 +6,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { spawn } from "child_process";
 import * as fs from "fs";
+import * as net from "net";
+import type { AddressInfo } from "net";
 import * as path from "path";
 import { ConfigError } from "../src/config";
+import { clientKey, createLoginLimiter } from "../src/admin/limiter";
 import { createRuntime } from "../src/runtime";
 import { escapeHtml, html } from "../src/admin/html";
 import { hashPassword, verifyPassword } from "../src/admin/password";
@@ -99,12 +102,21 @@ describe("first-start setup", () => {
     expect(await verifyPassword(winnerPw, JSON.parse(fs.readFileSync(adminFile(), "utf-8")).hash)).toBe(true);
   });
 
-  it("without PUBLIC_URL: the form suggests the request's origin, the Host check stands in for it, and setup saves it", async () => {
+  it("without PUBLIC_URL: the form suggests https on the request's host, the Host check stands in for it, and setup saves it", async () => {
     v.cleanup();
     v = makeVault({ "Note.md": "# Note\n" });
     h = makeAdmin(v, { PUBLIC_URL: "" });
-    const form = await get(h, "/admin/setup").set("Host", "notes.example").set("X-Forwarded-Proto", "https");
-    expect(form.text).toContain('name="publicUrl" value="http://notes.example"');
+    // Behind a TLS proxy without TRUST_PROXY the request looks like http: still https.
+    const form = await get(h, "/admin/setup").set("Host", "notes.example");
+    expect(form.text).toContain('name="publicUrl" value="https://notes.example"');
+    // On this machine over http: http.
+    expect((await get(h, "/admin/setup").set("Host", "localhost:3099")).text).toContain('name="publicUrl" value="http://localhost:3099"');
+    // An address other than the page's own would refuse every later form: refused unless ticked.
+    const elsewhere = await post(h, "/admin/setup", { code: h.setupCode(), password: PASSWORD, confirm: PASSWORD, publicUrl: "http://notes.example" }, "", "https://notes.example").set("Host", "notes.example");
+    expect(elsewhere.status).toBe(400);
+    expect(elsewhere.text).toContain("This page is open at https://notes.example");
+    expect(elsewhere.text).toContain('name="publicUrlConfirmed"');
+    expect(fs.existsSync(adminFile())).toBe(false);
     const foreign = await post(h, "/admin/setup", { code: h.setupCode(), password: PASSWORD, confirm: PASSWORD, publicUrl: "https://notes.example" }, "", "https://evil.example").set("Host", "notes.example");
     expect(foreign.status).toBe(403);
     const bad = await post(h, "/admin/setup", { code: h.setupCode(), password: PASSWORD, confirm: PASSWORD, publicUrl: "notes.example" }, "", "https://notes.example").set("Host", "notes.example");
@@ -173,21 +185,76 @@ describe("signing in", () => {
     expect(statuses.filter((s) => s === 429)).toHaveLength(6);
   });
 
-  it("the global cap: 100 failures across many IPs refuse every login for the hour, with a log line", async () => {
+  it("the global cap: after 100 failures in an hour, an address with a failure of its own is refused, one without still gets in", async () => {
     v.cleanup();
     v = makeVault();
     h = makeAdmin(v, { TRUST_PROXY: "loopback" });
+    const setup = (ip: string, code: string) =>
+      post(h, "/admin/setup", { code, password: PASSWORD, confirm: PASSWORD, publicUrl: ORIGIN }).set("X-Forwarded-For", ip);
     // Setup codes share the limiter and need no scrypt, so they're quick.
     for (let ip = 0; ip < 10; ip++) {
-      for (let i = 0; i < 10; i++) {
-        expect((await post(h, "/admin/setup", { code: "wrong", password: PASSWORD, confirm: PASSWORD }).set("X-Forwarded-For", `198.51.100.${ip}`)).status).toBe(401);
-      }
+      for (let i = 0; i < 10; i++) expect((await setup(`198.51.100.${ip}`, "wrong")).status).toBe(401);
     }
-    const fresh = await post(h, "/admin/setup", { code: h.setupCode(), password: PASSWORD, confirm: PASSWORD }).set("X-Forwarded-For", "203.0.113.9");
-    expect(fresh.status).toBe(429);
     expect(h.logs.join("\n")).toMatch(/100 failed logins in the last hour/);
-    h.clock.now += 60 * 60_000 + 1;
-    expect((await post(h, "/admin/setup", { code: h.setupCode(), password: PASSWORD, confirm: PASSWORD, publicUrl: ORIGIN }).set("X-Forwarded-For", "203.0.113.9")).status).toBe(303);
+    // A new address gets one try; once it failed, it waits for the hour.
+    expect((await setup("203.0.113.7", "wrong")).status).toBe(401);
+    const again = await setup("203.0.113.7", h.setupCode());
+    expect(again.status).toBe(429);
+    expect(Number(again.headers["retry-after"])).toBeGreaterThan(55 * 60);
+    // The owner, from an address with no failures, isn't locked out.
+    expect((await setup("203.0.113.9", h.setupCode())).status).toBe(303);
+  });
+
+  it("a slow request body can't slip past the limit: the check and the count happen together, after the body", async () => {
+    const server = h.app.listen(0);
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const N = 25;
+      const body = "password=" + encodeURIComponent("not the password at all");
+      // Every request's headers first, bodies held back.
+      const sockets = await Promise.all(
+        Array.from({ length: N }, () =>
+          new Promise<net.Socket>((resolve) => {
+            const s = net.connect(port, "127.0.0.1", () => {
+              s.write(`POST /admin/login HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: ${ORIGIN}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n`);
+              resolve(s);
+            });
+          }),
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 200));
+      const statuses = await Promise.all(
+        sockets.map(
+          (s) =>
+            new Promise<number>((resolve) => {
+              let text = "";
+              s.on("data", (d: Buffer) => (text += d.toString()));
+              s.on("end", () => resolve(Number(/^HTTP\/1\.1 (\d+)/.exec(text)?.[1] ?? 0)));
+              s.write(body);
+            }),
+        ),
+      );
+      expect(statuses.filter((s) => s === 401)).toHaveLength(10);
+      expect(statuses.filter((s) => s === 429)).toHaveLength(N - 10);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("a request the server was too busy to check (503) is no strike against the client", async () => {
+    v.cleanup();
+    v = makeVault();
+    h = makeAdmin(v, { TRUST_PROXY: "loopback" });
+    await setUp(h);
+    // 2 hashes run and 32 wait; past that it's a 503.
+    const burst = await Promise.all(
+      Array.from({ length: 45 }, (_, i) => post(h, "/admin/login", { password: "wrong password here" }).set("X-Forwarded-For", `198.51.100.${i}`)),
+    );
+    const busy = burst.map((r, i) => (r.status === 503 ? i : -1)).filter((i) => i >= 0);
+    expect(busy.length).toBeGreaterThan(0);
+    const ip = `198.51.100.${busy[0]}`;
+    for (let i = 0; i < 10; i++) expect((await post(h, "/admin/login", { password: `wrong ${i} xxxxxxxx` }).set("X-Forwarded-For", ip)).status).toBe(401);
+    expect((await post(h, "/admin/login", { password: PASSWORD }).set("X-Forwarded-For", ip)).status).toBe(429);
   });
 
   it("an admin cookie opens no API route, and a Bearer token doesn't open /admin", async () => {
@@ -291,8 +358,10 @@ describe("changing the password", () => {
     expect((await post(h, "/admin/login", { password: "a new password!" })).status).toBe(303);
   });
 
-  it("the CLI reset (scripts/admin-password.sh) signs everyone out on the next request", async () => {
+  it("the CLI reset (scripts/admin-password.sh) signs everyone out on the next request, and lifts the sign-in limit", async () => {
     const { cookie } = await signIn(h);
+    for (let i = 0; i < 10; i++) await post(h, "/admin/login", { password: `wrong ${i} xxxxxxxx` });
+    expect((await post(h, "/admin/login", { password: PASSWORD })).status).toBe(429);
     const child = spawn(path.join(__dirname, "..", "node_modules", ".bin", "ts-node"), ["--transpile-only", "src/devices-cli.ts", "admin-password"], {
       cwd: path.join(__dirname, ".."),
       env: { ...process.env, SECRETS_DIR: v.secrets },
@@ -322,6 +391,32 @@ describe("changing the password", () => {
     expect((await get(h, "/admin/login")).status).toBe(500);
     expect((await get(h, "/admin/setup")).status).toBe(500);
     expect((await post(h, "/admin/login", { password: PASSWORD })).status).toBe(500);
+  });
+});
+
+describe("the limiter", () => {
+  it("counts an IPv6 client by its /64, an IPv4-mapped one as IPv4", () => {
+    expect(clientKey("2001:db8:1:2:aaaa::1")).toBe("2001:db8:1:2::/64");
+    expect(clientKey("2001:db8:1:2:bbbb:cccc:dddd:eeee")).toBe("2001:db8:1:2::/64");
+    expect(clientKey("2001:db8::1")).toBe("2001:db8:0:0::/64");
+    expect(clientKey("::1")).toBe("0:0:0:0::/64");
+    expect(clientKey("::ffff:192.0.2.1")).toBe("192.0.2.1");
+    expect(clientKey("192.0.2.1")).toBe("192.0.2.1");
+    const l = createLoginLimiter(() => 0, () => {});
+    for (let i = 0; i < 10; i++) expect(l.attempt(`2001:db8:1:2::${i + 1}`)).toBe(0);
+    expect(l.attempt("2001:db8:1:2::ffff")).toBeGreaterThan(0);
+    expect(l.attempt("2001:db8:1:3::1")).toBe(0);
+  });
+
+  it("keeps at most 10,000 clients", () => {
+    let t = 0;
+    const l = createLoginLimiter(() => t, () => {});
+    for (let i = 0; i < 12_000; i++) {
+      t += 1;
+      l.attempt(`10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`);
+      l.forgive(`10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`);
+    }
+    expect(l.size).toBeLessThanOrEqual(10_000);
   });
 });
 
