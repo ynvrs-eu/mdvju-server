@@ -217,6 +217,22 @@ describe("runtime", () => {
     expect(setup.text).not.toContain("isn&#39;t on HTTPS");
   });
 
+  it("a listed source that's a link inside SOURCES_DIR is fixed to where it pointed when checked: swapping the link later doesn't lead out", async () => {
+    fs.mkdirSync(path.join(sourcesDir, "real"));
+    fs.writeFileSync(path.join(sourcesDir, "real", "inside.md"), "# Inside\n");
+    fs.writeFileSync(path.join(v.outside, "secret.md"), "# Outside\n");
+    fs.symlinkSync(path.join(sourcesDir, "real"), path.join(sourcesDir, "link"), "dir");
+    fs.writeFileSync(path.join(v.secrets, "settings.json"), JSON.stringify({ version: 1, settings: {}, sources: [{ type: "folder", name: "Work", folder: "link" }] }));
+    const rt = createRuntime({ ...baseEnv(), AUTH_TOKEN: TOKEN }, quiet);
+    expect(rt.config().extraSources[0].root).toBe(fs.realpathSync(path.join(sourcesDir, "real")));
+    const file = (p: string) => request(rt.app).get("/file").query({ path: p }).set("Authorization", `Bearer ${TOKEN}`);
+    expect((await file("Work/inside.md")).status).toBe(200);
+    fs.unlinkSync(path.join(sourcesDir, "link"));
+    fs.symlinkSync(v.outside, path.join(sourcesDir, "link"), "dir");
+    expect((await file("Work/secret.md")).status).toBe(404);
+    expect((await file("Work/inside.md")).status).toBe(200);
+  });
+
   it("the /pair rate limit survives a swap", async () => {
     const rt = createRuntime(baseEnv(), quiet);
     for (let i = 0; i < 10; i++) expect((await request(rt.app).post("/pair").send({ code: `wrong-${i}` })).status).toBe(401);

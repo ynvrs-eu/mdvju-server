@@ -88,7 +88,9 @@ export function folderSourceRoot(sourcesDir: string | undefined, folder: unknown
   const rel = path.relative(realDir, real);
   if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return { problem: `the folder ${root} leads outside ${sourcesDir}` };
   if (!statOrNull(real)?.isDirectory()) return { problem: `${root} is not a folder` };
-  return { root };
+  // The resolved path, not the link: a link changed afterwards to point
+  // elsewhere isn't followed (it's checked again on the next save or start).
+  return { root: real };
 }
 
 function statOrNull(p: string): fs.Stats | null {
