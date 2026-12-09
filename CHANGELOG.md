@@ -14,7 +14,12 @@ What changed in each release of the mdvju server. Upgrading: see [docs/upgrade.m
 
 - `PUBLIC_URL` is no longer needed to start: without it the server can't make pairing links (`POST /pairing-codes` answers 409) until it's set.
 - With neither a paired device nor `AUTH_TOKEN`, the server starts and answers every request for notes with 401, instead of exiting.
-- `TRUST_PROXY=true` stops the server with a clear message instead of an error trace.
+- `TRUST_PROXY=true` stops the server with a clear message instead of an error trace, and so does a value that trusts public addresses wholesale.
+
+### Fixed
+
+- `TRUST_PROXY=1` (a hop count) was read as the address `0.0.0.1`, so no proxy was trusted and every client behind the proxy shared one pairing rate limit. It now means one proxy.
+- `CORS_ORIGIN` in `.env` that isn't one origin (`*`, a path) now gives a warning in the log; on the admin page it's refused.
 
 ## 1.2.0 (2026-12-09)
 

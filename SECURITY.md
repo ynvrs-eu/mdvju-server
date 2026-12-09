@@ -17,6 +17,10 @@ In scope:
 - The Docker image and the example `docker-compose.yml`.
 - The scripts in `scripts/`.
 
+Known limits, by design:
+
+- **Admin page before `PUBLIC_URL` is set.** Until then its forms are checked against the request's own `Host` (the scheme isn't known behind a proxy without `TRUST_PROXY`). A page using DNS rebinding could make a visitor's browser send setup codes to a server that has no admin password yet. It learns nothing without the code (128 bits), and the attempts are rate-limited. Setting `PUBLIC_URL` in `.env` before turning the admin page on closes this.
+
 Not in scope:
 
 - Your reverse proxy, TLS setup or host.

@@ -172,6 +172,8 @@ Behind a proxy, every request reaches the server from the proxy. `TRUST_PROXY` t
 | In Docker, in the same compose project | Its container address, e.g. `172.18.0.3` | `uniquelocal` |
 | On another machine, with `BIND_ADDRESS` set | That machine's address | That address, e.g. `192.168.1.20` |
 
+A hop count works too: `1` trusts exactly one proxy in front, whatever its address. A setting that trusts public addresses wholesale (like `0.0.0.0/1,128.0.0.0/1`) is refused, because any client could then fake its address.
+
 `uniquelocal` trusts any private address (`10.x`, `172.16-31.x`, `192.168.x`, `fc00::/7`). That's safe while the port is bound to `127.0.0.1`, because then only this machine reaches it. `loopback` does **not** work for a proxy on the same machine: Docker hands the request on from its gateway address. For the strictest setting, use that exact gateway address instead of `uniquelocal`:
 
 ```bash
@@ -337,7 +339,7 @@ docker compose logs server | grep "setup code"
 
 Open `https://<your address>/admin`, enter the code and choose a password (at least 12 characters). The code is new on every start until a password is set. The same page asks for `PUBLIC_URL` if `.env` doesn't set it, suggesting the address you opened the page at.
 
-The page works only over HTTPS (through your proxy) or on `http://localhost`: the sign-in cookie is HTTPS-only, like the app. Open it at the same address as `PUBLIC_URL`; forms sent from another address are refused.
+The page works only over HTTPS (through your proxy) or on `http://localhost`: the sign-in cookie is HTTPS-only, like the app. Open it at the same address as `PUBLIC_URL`; forms sent from another address are refused. For the same reason the page won't save a `PUBLIC_URL` other than the address it's open at, unless you tick that you'll use the page there from then on.
 
 ### Settings: `.env` wins
 
@@ -351,7 +353,7 @@ On the server:
 scripts/admin-password.sh
 ```
 
-It asks for the new password twice (it never goes on a command line), writes it, and signs out every browser. It also works before the first sign-in, if you'd rather not set the password in a browser.
+It asks for the new password twice (it never goes on a command line), writes it, signs out every browser, and lifts any limit on wrong passwords. It also works before the first sign-in, if you'd rather not set the password in a browser.
 
 ### Keeping it off the internet
 
@@ -387,7 +389,9 @@ docker compose logs --tail 50 server
 - `{"error":"vault is empty or unreadable"}` (503): the server can't see the vault: see "Permission denied" below.
 - The address the app uses comes from `PUBLIC_URL` at pairing time. If it was wrong, fix `.env` (and run `docker compose up -d`) or the admin page's Settings, and pair again.
 
-**The admin page doesn't keep me signed in, or says a form was refused.** Open it over HTTPS at the address in `PUBLIC_URL`, not at the server's LAN address or port. After 10 wrong passwords from one address, sign-in is refused for 15 minutes; after 100 from anywhere within an hour, for the rest of that hour (the log says so). `scripts/admin-password.sh` works meanwhile.
+**The admin page doesn't keep me signed in, or says a form was refused.** Open it over HTTPS at the address in `PUBLIC_URL`, not at the server's LAN address or port. After 10 wrong passwords from one address, sign-in from it is refused for 15 minutes. After 100 from anywhere within an hour (the log says so), an address that got one wrong in that hour waits for the hour to pass; one that didn't still gets in. `scripts/admin-password.sh` lifts both limits.
+
+**Every admin form is refused after changing the server's address.** The page accepts forms only from the address in `PUBLIC_URL`. If it was saved wrong (http instead of https, a typo), set the right one in `.env`, which wins over the page, and run `docker compose up -d`; then open the page at that address. Or remove the `publicUrl` line from `secrets/settings.json` (it belongs to uid 1001, so with `sudo`) and run `docker compose restart server`.
 
 **The pairing link expired, or "invalid or expired pairing code".** A link works once, for 10 minutes. Run `scripts/pair-device.sh "My iPhone"` again for a new one. After 10 wrong codes from one address in an hour, pairing from that address is refused for the rest of the hour; if that happens to a phone that never tried a wrong code, check `TRUST_PROXY`.
 
