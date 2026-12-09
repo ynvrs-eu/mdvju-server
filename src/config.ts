@@ -103,12 +103,37 @@ export function hasEntries(dir: string): boolean {
   }
 }
 
-/** Throws ConfigError unless `value` is a valid Express "trust proxy" setting (true, as a string, is refused: it trusts any X-Forwarded-For). */
+/**
+ * TRUST_PROXY as Express takes it: a hop count ("1") as a number. As a
+ * string Express reads "1" as the address 0.0.0.1, trusts no proxy, and
+ * every client behind the proxy shares the proxy's address (and its rate
+ * limits).
+ */
+export function expressTrustProxy(value: string): string | number {
+  return /^\d+$/.test(value) ? Number(value) : value;
+}
+
+/** Public addresses no proxy setting should trust all of. */
+const PUBLIC_PROBES = ["1.1.1.1", "8.8.8.8", "9.9.9.9", "2001:4860:4860::8888"];
+
+/**
+ * Throws ConfigError unless `value` is a valid Express "trust proxy"
+ * setting. Refused: "true" (any X-Forwarded-For), and addresses or ranges
+ * that trust public addresses wholesale (0.0.0.0/1,128.0.0.0/1 and the
+ * like): either lets any client fake its address past the rate limits. A
+ * single public proxy address is fine.
+ */
 function checkTrustProxy(value: string): void {
+  const app = express();
   try {
-    express().set("trust proxy", value);
+    app.set("trust proxy", expressTrustProxy(value));
   } catch (err) {
     throw new ConfigError(`TRUST_PROXY is not valid (${(err as Error).message}): use the proxy's IP or CIDR, loopback, uniquelocal, or a hop count such as 1`);
+  }
+  if (typeof expressTrustProxy(value) === "number") return;
+  const trusts = app.get("trust proxy fn") as (addr: string, i: number) => boolean;
+  if (PUBLIC_PROBES.filter((addr) => trusts(addr, 0)).length >= 2) {
+    throw new ConfigError("TRUST_PROXY trusts any address, so any client could fake its own: use the proxy's IP or CIDR, loopback, uniquelocal, or a hop count such as 1");
   }
 }
 

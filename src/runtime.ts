@@ -2,7 +2,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 import type { AddressInfo } from "net";
 import * as path from "path";
 import { sweepStaleTempFiles } from "./atomic-write";
-import { ConfigError, resolveConfig, type Env, type ResolvedConfig } from "./config";
+import { ConfigError, expressTrustProxy, resolveConfig, type Env, type ResolvedConfig } from "./config";
 import { openRegistry, type DeviceRegistry } from "./devices";
 import { createApp, createPairLimiter } from "./server";
 import { openSettingsStore, SettingsFileError, type SettingsFile, type SettingsStore } from "./settings";
@@ -78,7 +78,7 @@ export function createRuntime(env: Env, options: RuntimeOptions = {}): Runtime {
   let api = build(resolved);
   const app = express();
   app.disable("x-powered-by");
-  const applyTrustProxy = (r: ResolvedConfig) => app.set("trust proxy", r.trustProxy ?? false);
+  const applyTrustProxy = (r: ResolvedConfig) => app.set("trust proxy", r.trustProxy === undefined ? false : expressTrustProxy(r.trustProxy));
   applyTrustProxy(resolved);
 
   const runtime: Runtime = {

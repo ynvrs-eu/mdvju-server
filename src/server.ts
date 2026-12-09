@@ -6,7 +6,7 @@ import { pipeline } from "stream";
 import { cleanDeviceName, InvalidPairingCode, openRegistry, type DemoPairing, type Device, type DeviceRegistry } from "./devices";
 import type { IndexSnapshot, VaultIndex } from "./vault-index";
 import { createSourcesIndex, openSources, type Source } from "./sources";
-import { hasEntries } from "./config";
+import { expressTrustProxy, hasEntries } from "./config";
 import { createAttachmentInfo } from "./attachment-info";
 import {
   API_VERSION,
@@ -221,7 +221,7 @@ export function createApp(config: AppConfig) {
   const devices = config.devices ?? openRegistry(config.secretsDir);
   devices.ensureServerSecret();
   const pairLimiter = config.pairLimiter ?? createPairLimiter();
-  if (config.trustProxy) app.set("trust proxy", config.trustProxy);
+  if (config.trustProxy) app.set("trust proxy", expressTrustProxy(config.trustProxy));
 
   const principal = (res: Response): Principal => res.locals.principal as Principal;
   /**

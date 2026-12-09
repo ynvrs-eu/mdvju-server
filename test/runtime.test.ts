@@ -62,6 +62,16 @@ describe("resolveConfig", () => {
     expect(() => resolveConfig({ ...baseEnv(), TRUST_PROXY: "true" }, emptySettings())).toThrow(ConfigError);
   });
 
+  it("refuses a TRUST_PROXY that trusts public addresses wholesale; a hop count, a named range or one proxy address is fine", () => {
+    // (0.0.0.0/0 itself Express refuses already.)
+    for (const bad of ["0.0.0.0/1,128.0.0.0/1", "0.0.0.0/2,64.0.0.0/2,128.0.0.0/1", "::/1,8000::/1,0.0.0.0/1,128.0.0.0/1"]) {
+      expect(() => resolveConfig({ ...baseEnv(), TRUST_PROXY: bad }, emptySettings()), bad).toThrow(/trusts any address/);
+    }
+    for (const ok of ["1", "2", "loopback", "uniquelocal", "203.0.113.5", "172.18.0.1/16"]) {
+      expect(resolveConfig({ ...baseEnv(), TRUST_PROXY: ok }, emptySettings()).trustProxy, ok).toBe(ok);
+    }
+  });
+
   it("without PUBLIC_URL it resolves: the server starts, pairing waits for it", () => {
     expect(resolveConfig(baseEnv(), emptySettings()).publicUrl).toBeUndefined();
   });
@@ -192,6 +202,19 @@ describe("runtime", () => {
     } finally {
       server.close();
     }
+  });
+
+  it('TRUST_PROXY "1" is a hop count: each client behind the proxy has its own /pair limit, and the admin page sees https', async () => {
+    const rt = createRuntime({ ...baseEnv(), TRUST_PROXY: "1", ADMIN_UI: "on" }, quiet);
+    for (let i = 0; i < 10; i++) {
+      expect((await request(rt.app).post("/pair").set("X-Forwarded-For", "198.51.100.1").send({ code: `wrong-${i}` })).status).toBe(401);
+    }
+    expect((await request(rt.app).post("/pair").set("X-Forwarded-For", "198.51.100.1").send({ code: "again" })).status).toBe(429);
+    // Another client behind the same proxy isn't blocked.
+    expect((await request(rt.app).post("/pair").set("X-Forwarded-For", "198.51.100.2").send({ code: "x" })).status).toBe(401);
+    // The outer app (the admin page) sees the proxy's https: no "isn't on HTTPS" warning.
+    const setup = await request(rt.app).get("/admin/setup").set("X-Forwarded-Proto", "https").set("Host", "notes.example");
+    expect(setup.text).not.toContain("isn&#39;t on HTTPS");
   });
 
   it("the /pair rate limit survives a swap", async () => {
