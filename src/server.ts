@@ -8,7 +8,8 @@ import { pipeline } from "stream";
 import { sweepStaleTempFiles } from "./atomic-write";
 import { migrateViewerStateDir } from "./viewer-state";
 import { cleanDeviceName, InvalidPairingCode, openRegistry, parseDemoPairing, type DemoPairing, type Device } from "./devices";
-import { createVaultIndex, type IndexSnapshot, type VaultIndex } from "./vault-index";
+import type { IndexSnapshot, VaultIndex } from "./vault-index";
+import { createSourcesIndex, folderSources, openSources, type Source } from "./sources";
 import { createAttachmentInfo } from "./attachment-info";
 import {
   API_VERSION,
@@ -75,6 +76,8 @@ export function deriveAttachmentKey(authToken: string): string {
 
 export interface AppConfig {
   vaultRoot: string;
+  /** The note sources served beside the vault, each as a top-level folder (src/sources.ts; SOURCES_DIR). None by default. */
+  extraSources?: Source[];
   /**
    * The shared token. While it's set, it's accepted as a
    * Bearer token next to the device tokens, and its attachment key as
@@ -193,10 +196,30 @@ function lookUp(index: VaultIndex, find: (snapshot: IndexSnapshot) => string | n
   return resolveFreshIfUnsure(find, matched, () => index.get(), () => index.fresh().catch(() => null));
 }
 
+/** Whether a folder has any entries; false if it can't be read. */
+function hasEntries(dir: string): boolean {
+  try {
+    return fs.readdirSync(dir).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `p` is `dir` or inside it, by real paths; false if either can't be resolved. */
+function isWithin(p: string, dir: string): boolean {
+  try {
+    const rel = path.relative(fs.realpathSync(dir), fs.realpathSync(p));
+    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  } catch {
+    return false;
+  }
+}
+
 export function createApp(config: AppConfig) {
   const app = express();
-  const vault = openVault(config.vaultRoot);
-  const index = createVaultIndex(config.vaultRoot, config.indexTtlMs);
+  const sources = openSources(config.vaultRoot, config.extraSources);
+  const vault = openVault(sources);
+  const index = createSourcesIndex(sources, config.indexTtlMs);
   const attachments = createAttachmentInfo(vault);
   const sharedToken = config.authToken ?? "";
   const sharedAttachmentKey = deriveAttachmentKey(sharedToken);
@@ -281,14 +304,21 @@ export function createApp(config: AppConfig) {
   // answers, and the vault has entries. An empty or unreadable vault is
   // a stale bind mount (docker-compose.yml): 503, so the
   // watchdog restarts the container. Says nothing else about the vault.
+  // An unreadable source is a 503 too. Empty counts only for the vault and
+  // for a source that had entries when the server started: a source added
+  // as a new, empty folder isn't a stale mount, and a 503 for it would have
+  // the watchdog restart the server every few minutes for good.
+  const emptyIsStale = new Set(sources.all.filter((s) => s.name === "" || hasEntries(s.root)));
   app.get("/health", asyncRoute(async (_req: Request, res: Response) => {
-    let entries = 0;
-    try {
-      entries = (await fs.promises.readdir(config.vaultRoot)).length;
-    } catch {
-      // Gone or unreadable: unhealthy.
-    }
-    if (entries > 0) res.status(200).json({ ok: true } satisfies OkResponse);
+    const healthy = await Promise.all(
+      sources.all.map((s) =>
+        fs.promises.readdir(s.root).then(
+          (names) => names.length > 0 || !emptyIsStale.has(s),
+          () => false, // Gone or unreadable: unhealthy.
+        ),
+      ),
+    );
+    if (healthy.every(Boolean)) res.status(200).json({ ok: true } satisfies OkResponse);
     else res.status(503).json({ error: "vault is empty or unreadable" } satisfies ErrorResponse);
   }));
 
@@ -517,14 +547,33 @@ export function createApp(config: AppConfig) {
     res.status(200).json(page);
   }));
 
+  /**
+   * Where a link in the note `note` (an API path) is looked up: that
+   * note's own source, with source-relative paths, so a link never leaves
+   * its source (sources are separate, as Obsidian's vaults are). Without a
+   * note, or one the path rules refuse, every source with API paths: what
+   * an older app and an incoming link get, as before there were sources.
+   * With no extra sources the two are the same.
+   */
+  function scope(note: string | undefined): { index: VaultIndex; note: string | undefined; toPath: (rel: string) => string } {
+    const located = note === undefined ? null : sources.locate(note);
+    if (located === null) return { index, note, toPath: (p) => p };
+    return { index: index.of(located.source), note: located.rel, toPath: (p) => sources.toPath(located.source, p) };
+  }
+
+  const optionalString = (value: unknown, what: string) => (value === undefined ? undefined : requiredString(value, what));
+
+  // `note`, optional: the path of the note the link is in, which scopes the
+  // lookup to that note's source (scope).
   app.get(
     "/resolve",
     asyncRoute(async (req: Request, res: Response) => {
       const link = requiredString(req.query.link, "query param: link");
+      const where = scope(optionalString(req.query.note, "query param: note"));
       // A miss, or a path link answered by another note of the same name, is
       // checked again on a fresh index (lookUp): the note may be new.
-      const resolved = await lookUp(index, (s) => resolveWikilink(link, s), (p) => wikilinkPathMatched(link, p));
-      res.status(200).json({ path: resolved } satisfies ResolveResponse);
+      const resolved = await lookUp(where.index, (s) => resolveWikilink(link, s), (p) => wikilinkPathMatched(link, p));
+      res.status(200).json({ path: resolved === null ? null : where.toPath(resolved) } satisfies ResolveResponse);
     }),
   );
 
@@ -538,13 +587,18 @@ export function createApp(config: AppConfig) {
     asyncRoute(async (req: Request, res: Response) => {
       const link = requiredString(req.query.link, "query param: link");
       // With `from` (the note's path), `link` is a Markdown image's target,
-      // resolved relative to that note.
-      const from = req.query.from === undefined ? undefined : requiredString(req.query.from, "query param: from");
-      const find = (s: IndexSnapshot) => (from === undefined ? resolveEmbed(link, s) : resolveMarkdownEmbed(link, from, s));
+      // resolved relative to that note, in that note's source. Otherwise
+      // it's an ![[embed]], scoped by the optional `note` (scope).
+      const fromParam = optionalString(req.query.from, "query param: from");
+      const markdown = fromParam !== undefined;
+      const where = scope(markdown ? fromParam : optionalString(req.query.note, "query param: note"));
+      const from = where.note ?? "";
+      const find = (s: IndexSnapshot) => (markdown ? resolveMarkdownEmbed(link, from, s) : resolveEmbed(link, s));
       // A miss, or a path answered by another file of the same name, is
       // checked again on a fresh index (lookUp): the file may be new.
-      const matched = (p: string) => (from === undefined ? embedPathMatched(link, p) : markdownEmbedPathMatched(link, from, p));
-      const resolved = await lookUp(index, find, matched);
+      const matched = (p: string) => (markdown ? markdownEmbedPathMatched(link, from, p) : embedPathMatched(link, p));
+      const found = await lookUp(where.index, find, matched);
+      const resolved = found === null ? null : where.toPath(found);
       const body: ResolveEmbedResponse = resolved === null ? { path: null } : { path: resolved, ...(await attachments.info(resolved)) };
       res.status(200).json(body);
     }),
@@ -687,11 +741,35 @@ if (require.main === module) {
     console.error(`viewer state: could not move the state folder to .mdvju/: ${(err as Error).message}`);
   }
 
-  const swept = sweepStaleTempFiles(vaultRoot);
-  if (swept.length > 0) console.log(`removed ${swept.length} stale temp file(s): ${swept.join(", ")}`);
+  // Every folder under SOURCES_DIR is a note source beside the vault
+  // (src/sources.ts). Read once, here.
+  const sourcesDir = (process.env.SOURCES_DIR ?? "").trim() || undefined;
+  const extraSources = folderSources(sourcesDir);
+  // A mount that appears after startup (a slow NFS share) is missed until
+  // the next restart: say so rather than nothing.
+  if (sourcesDir && extraSources.length === 0) console.log(`sources: no sources found in ${sourcesDir}`);
+  if (sourcesDir && isWithin(sourcesDir, vaultRoot)) {
+    console.warn(`sources: SOURCES_DIR ${sourcesDir} is inside the vault ${vaultRoot}: its notes are indexed twice`);
+  }
+  if (extraSources.length > 0) {
+    console.log(`sources: default=${vaultRoot}, ${extraSources.map((s) => `${s.name}=${s.root}`).join(", ")}`);
+    for (const s of extraSources) {
+      if (fs.existsSync(path.join(vaultRoot, s.name))) console.warn(`sources: the vault's own top-level "${s.name}" is hidden behind the source ${s.root}`);
+      if (isWithin(s.root, vaultRoot) || isWithin(vaultRoot, s.root)) {
+        console.warn(`sources: the source ${s.root} and the vault ${vaultRoot} overlap: notes in both are indexed twice`);
+      }
+      if (!hasEntries(s.root)) console.warn(`sources: the source ${s.root} is empty: the health check ignores it being empty until the server restarts with entries in it`);
+    }
+  }
+
+  // Checkbox writes can happen in any source, so a crash can leave a temp file in any of them.
+  for (const root of [vaultRoot, ...extraSources.map((s) => s.root)]) {
+    const swept = sweepStaleTempFiles(root);
+    if (swept.length > 0) console.log(`removed ${swept.length} stale temp file(s): ${swept.join(", ")}`);
+  }
 
   const corsOrigin = (process.env.CORS_ORIGIN ?? "").trim() || undefined;
-  const app = createApp({ vaultRoot, authToken, secretsDir, publicUrl, trustProxy: process.env.TRUST_PROXY, corsOrigin, demoPairing });
+  const app = createApp({ vaultRoot, extraSources, authToken, secretsDir, publicUrl, trustProxy: process.env.TRUST_PROXY, corsOrigin, demoPairing });
   const server = app.listen(port, () => {
     console.log(`mdvju backend listening on :${(server.address() as AddressInfo).port}, vault=${vaultRoot}`);
     console.log(`auth: device tokens (${devicesFile})${authToken ? " and the shared AUTH_TOKEN (transition)" : " only"}`);

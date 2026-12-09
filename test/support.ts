@@ -8,6 +8,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { createApp, type AppConfig } from "../src/server";
+import type { Source } from "../src/sources";
 
 export interface TestVault {
   /** The vault root. */
@@ -74,6 +75,18 @@ export function makeEscapeSymlink(v: TestVault) {
   v.put("tasks.md", "- [ ] outside task\n", v.outside);
   v.put("pic.png", Buffer.from([0x89, 0x50, 0x4e, 0x47]), v.outside);
   fs.symlinkSync(v.outside, path.join(v.root, "escape"), "dir");
+}
+
+/**
+ * Creates the folder of a note source named `name` beside the vault (in
+ * `<tmp>/sources/`, removed by `v.cleanup()`), writes `files` into it, and
+ * returns it as a Source for AppConfig.extraSources.
+ */
+export function makeSource(v: TestVault, name: string, files: Record<string, string | Buffer> = {}): Source {
+  const root = path.join(path.dirname(v.root), "sources", name);
+  fs.mkdirSync(root, { recursive: true });
+  for (const [relPath, content] of Object.entries(files)) v.put(relPath, content, root);
+  return { name, root };
 }
 
 /** The app over `v`, with `v.secrets` as its secrets folder; `config` adds to or overrides that. */
