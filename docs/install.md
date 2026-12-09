@@ -59,11 +59,12 @@ Don't want the server to write at all? Add `read_only: true` to the vault mount 
 | Variable | Set it to |
 |---|---|
 | `VAULT_HOST_PATH` | The vault's folder (step 2). |
-| `PUBLIC_URL` | The HTTPS address your phone reaches the server at, from the route you pick below, e.g. `https://notes.example.com`. It goes into pairing links, so it must be exact. The server refuses to start without it. |
+| `PUBLIC_URL` | The HTTPS address your phone reaches the server at, from the route you pick below, e.g. `https://notes.example.com`. It goes into pairing links, so it must be exact. Without it the server starts, but can't make pairing links. |
 | `BIND_ADDRESS` | Leave it unset (`127.0.0.1`) when the proxy runs on this machine. Set it to this machine's LAN or Tailscale address only if the proxy runs on another machine. Never `0.0.0.0` on a machine with a public address. |
 | `TRUST_PROXY` | See [TRUST_PROXY](#trust_proxy) below. |
+| `ADMIN_UI` | `on` for the [admin page](#10-the-admin-page) in the browser. Off by default. |
 
-`.env.example` explains the rest; you don't need them for a normal install.
+`.env.example` explains the rest; you don't need them for a normal install. With the admin page on, `PUBLIC_URL`, `TRUST_PROXY` and the others can be set there instead (a value in `.env` always wins).
 
 ## 4. HTTPS
 
@@ -163,7 +164,7 @@ TRUST_PROXY=uniquelocal
 
 ### TRUST_PROXY
 
-Behind a proxy, every request reaches the server from the proxy. `TRUST_PROXY` tells it which address that is, so it takes the phone's real address from the proxy's `X-Forwarded-For` header. The server needs that for one thing: the limit of 10 wrong pairing codes per address an hour. Unset, every phone looks like the proxy and shares one limit; too wide, a client can fake the header and dodge the limit.
+Behind a proxy, every request reaches the server from the proxy. `TRUST_PROXY` tells it which address that is, so it takes the phone's real address from the proxy's `X-Forwarded-For` header. The server needs that for the limits on wrong guesses: 10 wrong pairing codes per address an hour, and 10 wrong admin passwords per address in 15 minutes. Unset, every phone looks like the proxy and shares one limit; too wide, a client can fake the header and dodge the limit.
 
 | The proxy runs | It reaches the server from | Set |
 |---|---|---|
@@ -194,6 +195,8 @@ Create the folder for the device registry. It belongs to the container's user on
 sudo install -d -m 700 -o 1001 -g 1001 secrets
 ```
 
+There are two ways to pair the first phone: with a script on the server (below), or from the [admin page](#10-the-admin-page) in a browser, if you turn it on.
+
 Pair the first phone. This downloads the image the first time, creates `secrets/devices.json` and prints a pairing link and its QR code:
 
 ```bash
@@ -208,7 +211,7 @@ docker compose ps                     # the server's state turns "healthy" withi
 curl https://notes.example.com/health # {"ok":true}
 ```
 
-The server won't start without `secrets/devices.json` (or an `AUTH_TOKEN` in `.env`): it never runs open.
+Until a device is paired (or `AUTH_TOKEN` is set), the server answers every request for notes with "unauthorized": it never serves notes without a credential. The log says `no devices yet`.
 
 On the iPhone:
 
@@ -223,6 +226,8 @@ A pairing link works once, for 10 minutes. The code sits after the `#`, so it ne
 Each phone has its own token, which you can revoke on its own.
 
 **From the app:** on a paired phone, Settings › Notes Source › **Add a device** shows a QR code and link for the next phone. **Paired devices** lists them all, and **Revoke** cuts one off.
+
+**In a browser:** the [admin page](#10-the-admin-page) lists the devices, revokes them and makes pairing codes.
 
 **On the server:**
 
@@ -247,7 +252,7 @@ Updating: see [upgrade.md](upgrade.md).
 
 ## 8. Backups
 
-Back up the **`secrets/`** folder: `devices.json` (the paired devices) and the server's own secret. Lose it and every phone has to pair again. It's readable by uid 1001 only, so copy it with sudo, and keep the copy as private as the original:
+Back up the **`secrets/`** folder: `devices.json` (the paired devices), the server's own secret, and, with the admin page on, `settings.json` (what you set there) and `admin.json` (the admin password's hash). Lose it and every phone has to pair again. It's readable by uid 1001 only, so copy it with sudo, and keep the copy as private as the original:
 
 ```bash
 sudo tar -C /path/to/mdvju-server -czf mdvju-secrets-$(date +%F).tar.gz secrets
@@ -282,9 +287,88 @@ Then `docker compose up -d`. The server reads the sources when it starts, and it
 - **Links stay within their source.** A `[[link]]` or an embedded image in a note finds only notes and files in that note's own source, the way an Obsidian vault is closed. A link from the vault never opens a note in `Work`, and the other way round. (An app older than the first one with source support looks links up over every source.)
 - **Home and favourites** are kept in the vault's `.mdvju/state.json`, for every source: a source's notes can be the home page or a favourite.
 - **Health:** the health check fails when any source is unreadable, or when a source that had notes at startup is empty (a stale network share shows up as an empty folder). Either restarts the whole server ([step 7](#7-keep-it-running)), the vault included. A source that is empty when the server starts (a new folder) doesn't fail it; the log warns about it.
-- **Mounted late:** the server finds its sources when it starts. A share mounted after that (a slow NFS mount) is picked up on the next restart; the log says `sources: no sources found in /sources` when there were none.
+- **Mounted late:** the server finds its sources when it starts. A share mounted after that (a slow NFS mount) is picked up on the next restart, or when it's added on the admin page; the log says `sources: no sources found in /sources` when there were none.
 - **Not inside the vault:** don't mount a source inside the vault's folder, or the vault inside a source: its notes would be indexed twice. The log warns about it.
 - Every paired device sees every source. Different people with different notes still need a server each (below).
+
+### Managing sources from the admin page
+
+The [admin page](#10-the-admin-page) adds, renames and removes sources without a restart. It can only choose among folders the container already sees under `/sources`: a web page can't add a Docker volume. So for sources managed there, mount one **parent folder** instead of one volume per source:
+
+```yaml
+services:
+  server:
+    volumes:
+      - type: bind
+        source: /srv/notes          # every folder in it can become a source
+        target: /sources
+        bind:
+          propagation: rslave
+```
+
+Every folder in `/srv/notes` is then offered on the Sources page, under a name you choose. Volumes mounted one by one at `/sources/<name>` keep working and show up there too.
+
+- **Until the first change** on the page, every folder under `/sources` is a source named after itself, as without the admin page. The first change saves the list, in `secrets/settings.json`; from then on only the folders on the list are served.
+- **Renaming** changes the name the app shows, not the folder. Home and favourites in that source move to the new name; a device shows the new name after it refreshes.
+- **Removing** takes it off the list; no file is touched.
+- **Still needs `docker-compose.yml`:** a folder outside the parent (another disk, a new network share), and a source the server may only read (`read_only: true` on its volume).
+
+## 10. The admin page
+
+A small web page on the server, at `https://<your address>/admin`, for what the scripts do: pairing a phone (with a QR code), revoking devices, managing [note sources](#managing-sources-from-the-admin-page) and changing the settings that are otherwise in `.env`. Changes apply at once, without a restart. It's **off** unless you turn it on, because whoever signs in to it can pair a device and so read every note.
+
+### Turning it on
+
+In `.env`:
+
+```
+ADMIN_UI=on
+```
+
+then `docker compose up -d`. Without it, `/admin` answers "not found".
+
+### First sign-in
+
+The page has one admin password, which you set the first time. To make sure it's you and not someone who found the server first, setting it needs a **setup code** from the server's log:
+
+```bash
+docker compose logs server | grep "setup code"
+```
+
+Open `https://<your address>/admin`, enter the code and choose a password (at least 12 characters). The code is new on every start until a password is set. The same page asks for `PUBLIC_URL` if `.env` doesn't set it, suggesting the address you opened the page at.
+
+The page works only over HTTPS (through your proxy) or on `http://localhost`: the sign-in cookie is HTTPS-only, like the app. Open it at the same address as `PUBLIC_URL`; forms sent from another address are refused.
+
+### Settings: `.env` wins
+
+The Settings page edits `PUBLIC_URL`, `TRUST_PROXY`, `CORS_ORIGIN`, `AUTH_TOKEN` and the demo settings, and saves them in `secrets/settings.json`. A value set in `.env` always wins and is shown locked there; to manage it from the page, delete its line from `.env` and run `docker compose up -d`. `VAULT_HOST_PATH`, `BIND_ADDRESS` and `ADMIN_UI` stay in `.env`.
+
+### A forgotten password
+
+On the server:
+
+```bash
+scripts/admin-password.sh
+```
+
+It asks for the new password twice (it never goes on a command line), writes it, and signs out every browser. It also works before the first sign-in, if you'd rather not set the password in a browser.
+
+### Keeping it off the internet
+
+On [Route B](#route-b-caddy-with-your-own-domain) the admin page is as public as the server. It's protected (the setup code, a slow password hash, limits on wrong passwords, cookies that other sites can't use), but you can also let only your home network or tailnet reach it. In the Caddyfile:
+
+```
+notes.example.com {
+    @admin {
+        path /admin /admin/*
+        not remote_ip private_ranges 100.64.0.0/10
+    }
+    respond @admin 403
+    reverse_proxy 127.0.0.1:3099
+}
+```
+
+`private_ranges` covers home networks and `100.64.0.0/10` Tailscale; the app keeps working from anywhere. With `tailscale serve` (Route A) only your tailnet reaches the server anyway.
 
 ## Troubleshooting
 
@@ -301,7 +385,9 @@ docker compose logs --tail 50 server
 - Tailscale: is the Tailscale app on the phone connected? Does `tailscale serve status` still show the address?
 - Own domain: does the name resolve to your public address, also from mobile data? Are ports 80 and 443 forwarded? Look at Caddy's log (`journalctl -u caddy`, or `docker compose logs caddy`).
 - `{"error":"vault is empty or unreadable"}` (503): the server can't see the vault: see "Permission denied" below.
-- The address the app uses comes from `PUBLIC_URL` at pairing time. If it was wrong, fix `.env`, run `docker compose up -d`, and pair again.
+- The address the app uses comes from `PUBLIC_URL` at pairing time. If it was wrong, fix `.env` (and run `docker compose up -d`) or the admin page's Settings, and pair again.
+
+**The admin page doesn't keep me signed in, or says a form was refused.** Open it over HTTPS at the address in `PUBLIC_URL`, not at the server's LAN address or port. After 10 wrong passwords from one address, sign-in is refused for 15 minutes; after 100 from anywhere within an hour, for the rest of that hour (the log says so). `scripts/admin-password.sh` works meanwhile.
 
 **The pairing link expired, or "invalid or expired pairing code".** A link works once, for 10 minutes. Run `scripts/pair-device.sh "My iPhone"` again for a new one. After 10 wrong codes from one address in an hour, pairing from that address is refused for the rest of the hour; if that happens to a phone that never tried a wrong code, check `TRUST_PROXY`.
 

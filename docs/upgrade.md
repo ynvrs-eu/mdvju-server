@@ -44,9 +44,15 @@ Everything that matters lives outside the container, so an update keeps it:
 
 - **Paired devices and the server's secret**, in `secrets/`. Phones stay paired; nobody pairs again.
 - **The vault**, untouched, including home and favourites in `.mdvju/state.json`.
-- **Your settings**, in `.env` and `docker-compose.override.yml`.
+- **Your settings**, in `.env` and `docker-compose.override.yml`, and what you set on the [admin page](install.md#10-the-admin-page), in `secrets/settings.json` (its password in `secrets/admin.json`).
 
 The container itself holds nothing: its filesystem is read-only.
+
+## `.env` and the admin page
+
+From 1.3.0 the settings in `.env` can also be set on the admin page (`ADMIN_UI=on`). A value in `.env` always wins over the page, so an update changes nothing for an existing install, and nothing is needed to upgrade from 1.2. To manage a setting from the page instead, delete its line from `.env` and run `docker compose up -d`.
+
+Two things start differently from 1.3.0: the server starts without `PUBLIC_URL` (it just can't make pairing links until it's set), and with no paired device and no `AUTH_TOKEN` it starts and refuses every request for notes, where it used to exit.
 
 ## Staying on one version, and going back
 

@@ -36,8 +36,11 @@ services:
       VAULT_ROOT: /vault
       # Every folder mounted under /sources is another note source, shown
       # in the app as a top-level folder of that name (see the example
-      # volume below and docs/install.md, "Several note sources").
+      # volume below and docs/install.md, "Several note sources"), unless
+      # the admin page saved a list of them.
       SOURCES_DIR: /sources
+      # The admin page (/admin): off unless "on". docs/install.md, step 10.
+      ADMIN_UI: ${ADMIN_UI:-}
       # The shared token: optional once a device is paired. While it's set,
       # it works next to the paired devices' tokens. Remove it from .env
       # (and `docker compose up -d`) to allow paired devices only.
@@ -58,7 +61,8 @@ services:
       DEMO_PAIRING_EXPIRES: ${DEMO_PAIRING_EXPIRES:-}
       DEMO_MAX_DEVICES: ${DEMO_MAX_DEVICES:-}
     volumes:
-      # The device registry and server secret (src/devices.ts). The
+      # The device registry and server secret (src/devices.ts), and the
+      # admin page's settings.json and admin.json. The
       # folder, not devices.json itself: the scripts and the server replace
       # the file by renaming a new one over it, and a single-file bind
       # mount would keep showing the old inode. The folder and its files
@@ -84,6 +88,9 @@ services:
       # the vault's own folders; links in its notes find only its own
       # notes. Uncomment, set the host folder and the name, and run
       # `docker compose up -d`. The same permissions as the vault apply.
+      # To manage sources on the admin page instead, mount one parent
+      # folder at /sources (source: /srv/notes, target: /sources): every
+      # folder in it can then be added there, with no edit here.
       # - type: bind
       #   source: /srv/work-notes
       #   target: /sources/Work

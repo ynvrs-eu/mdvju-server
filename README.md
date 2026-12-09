@@ -43,6 +43,8 @@ docker compose up -d
 
 `docker compose` runs the published image, `ghcr.io/ynvrs-eu/mdvju-server` (amd64 and arm64), on `127.0.0.1:3099`, for a reverse proxy in front of it.
 
+Prefer a browser to scripts? With `ADMIN_UI=on` in `.env`, an [admin page](docs/install.md#10-the-admin-page) at `/admin` pairs phones, manages devices and note sources, and changes the settings.
+
 Updating: [docs/upgrade.md](docs/upgrade.md). What changed: [CHANGELOG.md](CHANGELOG.md).
 
 ## Privacy

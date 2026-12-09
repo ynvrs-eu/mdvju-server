@@ -2,6 +2,20 @@
 
 What changed in each release of the mdvju server. Upgrading: see [docs/upgrade.md](docs/upgrade.md).
 
+## 1.3.0 (unreleased)
+
+### Added
+
+- An admin page in the browser, at `/admin`, off unless `ADMIN_UI=on`: pair a phone with a QR code, list and revoke devices, add, rename and remove note sources, and change the settings that are otherwise in `.env`. Changes apply without a restart. One admin password, set the first time with a setup code from the server's log; `scripts/admin-password.sh` resets it. See [docs/install.md](docs/install.md#10-the-admin-page).
+- Settings saved on the admin page live in `secrets/settings.json`. A value set in `.env` always wins over it, so nothing changes for an existing install.
+- Note sources can be a saved list of folders under `/sources`, each under a name of its own. Without a list, every folder under `/sources` is a source named after itself, as before.
+
+### Changed
+
+- `PUBLIC_URL` is no longer needed to start: without it the server can't make pairing links (`POST /pairing-codes` answers 409) until it's set.
+- With neither a paired device nor `AUTH_TOKEN`, the server starts and answers every request for notes with 401, instead of exiting.
+- `TRUST_PROXY=true` stops the server with a clear message instead of an error trace.
+
 ## 1.2.0 (2026-12-09)
 
 ### Added

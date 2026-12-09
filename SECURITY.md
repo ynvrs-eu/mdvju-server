@@ -12,6 +12,7 @@ Include what you found, how to reproduce it (a request, a vault layout, a script
 
 In scope:
 
+- The admin page (`/admin`, with `ADMIN_UI=on`): its setup code, password, sessions, CSRF and rate limits, and anything it lets a signed-out visitor do.
 - The server in this repository: authentication, pairing and device tokens, path handling (reading or writing outside the vault, dot-folders, symlinks), the write path (ticks, home and favourites), denial of service from a single client.
 - The Docker image and the example `docker-compose.yml`.
 - The scripts in `scripts/`.

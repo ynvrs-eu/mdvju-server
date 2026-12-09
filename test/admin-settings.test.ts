@@ -47,6 +47,7 @@ describe("env and the page", () => {
     expect(h.rt.config().trustProxy).toBe("loopback");
     expect(h.rt.config().corsOrigin).toBe("http://localhost:8081");
     expect(stored()).toEqual({ corsOrigin: "http://localhost:8081" });
+    expect(h.logs.filter((l) => l.startsWith("admin: settings changed"))).toEqual(["admin: settings changed: CORS_ORIGIN"]);
   });
 
   it("a saved value applies at once (CORS_ORIGIN headers), and an emptied one is removed from the file", async () => {

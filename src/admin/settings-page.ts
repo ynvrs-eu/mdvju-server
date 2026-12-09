@@ -70,17 +70,20 @@ export function settingsPages(router: Router, ctx: AdminContext): void {
 
   /** Saves the given settings (undefined = leave as is, "" = remove); throws ConfigError. */
   async function saveSettings(changes: Partial<Record<EditableKey, string>>): Promise<void> {
+    const changed: EditableKey[] = [];
     await runtime.save((file) => {
       const settings: StoredSettings = { ...file.settings };
       for (const [key, value] of Object.entries(changes) as [EditableKey, string | undefined][]) {
         if (value === undefined || locked(runtime.config(), key)) continue;
         const fileKey = EDITABLE[key];
+        if ((settings[fileKey] ?? "") !== value.trim()) changed.push(key);
         if (value.trim() === "") delete settings[fileKey];
         else settings[fileKey] = value.trim();
       }
       return { ...file, settings };
     });
-    ctx.log(`admin: settings changed: ${Object.keys(changes).filter((k) => !locked(runtime.config(), k as EditableKey)).join(", ")}`);
+    // Names only, never a value: some are secrets.
+    if (changed.length > 0) ctx.log(`admin: settings changed: ${changed.join(", ")}`);
   }
 
   const page = (req: Request, res: Response, status: number, error: string | null = null) => {
