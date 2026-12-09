@@ -79,6 +79,18 @@ function parsesAsUrl(value: string): boolean {
   }
 }
 
+export const CORS_ORIGIN_MESSAGE = "CORS_ORIGIN must be one browser origin, e.g. http://localhost:8081 (scheme, host and port only; not *)";
+
+/** Whether `value` is exactly one origin: scheme, host and optional port, nothing else. */
+function isOrigin(value: string): boolean {
+  try {
+    const u = new URL(value);
+    return (u.protocol === "http:" || u.protocol === "https:") && u.origin === value;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether an env var counts as set: non-empty once trimmed. */
 export function envSet(env: Env, key: string): boolean {
   return (env[key] ?? "").trim() !== "";
@@ -186,9 +198,16 @@ export function resolveConfig(env: Env, file: SettingsFile): ResolvedConfig {
   const trustProxy = values.TRUST_PROXY || undefined;
   if (trustProxy !== undefined) checkTrustProxy(trustProxy);
   const corsOrigin = values.CORS_ORIGIN || undefined;
+  const corsWarnings: string[] = [];
+  if (corsOrigin !== undefined && !isOrigin(corsOrigin)) {
+    // From the admin page: refused. From .env, where it always worked: a
+    // warning, so an existing install still starts.
+    if (origins.CORS_ORIGIN === "file") throw new ConfigError(CORS_ORIGIN_MESSAGE);
+    corsWarnings.push(`${CORS_ORIGIN_MESSAGE} (set in .env; used as it is)`);
+  }
 
   const sourcesDir = (env.SOURCES_DIR ?? "").trim() || undefined;
-  const warnings: string[] = [];
+  const warnings: string[] = [...corsWarnings];
   const notes: string[] = [];
   let extraSources: Source[];
   const sourcesListed = file.sources !== undefined;

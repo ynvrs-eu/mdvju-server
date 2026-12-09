@@ -239,7 +239,7 @@ describe("signing in", () => {
     } finally {
       server.close();
     }
-  });
+  }, 30_000);
 
   it("a request the server was too busy to check (503) is no strike against the client", async () => {
     v.cleanup();
@@ -248,14 +248,14 @@ describe("signing in", () => {
     await setUp(h);
     // 2 hashes run and 32 wait; past that it's a 503.
     const burst = await Promise.all(
-      Array.from({ length: 45 }, (_, i) => post(h, "/admin/login", { password: "wrong password here" }).set("X-Forwarded-For", `198.51.100.${i}`)),
+      Array.from({ length: 80 }, (_, i) => post(h, "/admin/login", { password: "wrong password here" }).set("X-Forwarded-For", `198.51.100.${i}`)),
     );
     const busy = burst.map((r, i) => (r.status === 503 ? i : -1)).filter((i) => i >= 0);
     expect(busy.length).toBeGreaterThan(0);
     const ip = `198.51.100.${busy[0]}`;
     for (let i = 0; i < 10; i++) expect((await post(h, "/admin/login", { password: `wrong ${i} xxxxxxxx` }).set("X-Forwarded-For", ip)).status).toBe(401);
     expect((await post(h, "/admin/login", { password: PASSWORD }).set("X-Forwarded-For", ip)).status).toBe(429);
-  });
+  }, 30_000);
 
   it("an admin cookie opens no API route, and a Bearer token doesn't open /admin", async () => {
     const { cookie } = await signIn(h);

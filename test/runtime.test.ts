@@ -72,6 +72,16 @@ describe("resolveConfig", () => {
     }
   });
 
+  it("CORS_ORIGIN must be one origin: refused from the file, a warning from .env", () => {
+    for (const bad of ["*", "http://localhost:8081/", "http://localhost:8081/app", "localhost:8081", "junk"]) {
+      expect(() => resolveConfig(baseEnv(), withSettings({ corsOrigin: bad })), bad).toThrow(/CORS_ORIGIN must be one browser origin/);
+      const fromEnv = resolveConfig({ ...baseEnv(), CORS_ORIGIN: bad }, emptySettings());
+      expect(fromEnv.corsOrigin).toBe(bad);
+      expect(fromEnv.warnings.join("\n")).toMatch(/CORS_ORIGIN must be one browser origin/);
+    }
+    expect(resolveConfig(baseEnv(), withSettings({ corsOrigin: "https://app.example:8443" })).corsOrigin).toBe("https://app.example:8443");
+  });
+
   it("without PUBLIC_URL it resolves: the server starts, pairing waits for it", () => {
     expect(resolveConfig(baseEnv(), emptySettings()).publicUrl).toBeUndefined();
   });
