@@ -199,11 +199,18 @@ describe("pairing with the demo code", () => {
   it("B-devices-34: behind a proxy (TRUST_PROXY), wrong codes are counted per client IP, the demo code is refused from a blocked IP, and good demo pairings don't count", async () => {
     const app = demoApp(demo(), { trustProxy: "loopback" });
     const from = (ip: string, code: string) => request(app).post("/pair").set("X-Forwarded-For", ip).send({ code });
-    for (let i = 0; i < 15; i++) expect((await from("198.51.100.1", CODE)).status).toBe(200);
-    for (let i = 0; i < 10; i++) expect((await from("203.0.113.5", `wrong-${i}`)).status).toBe(401);
+    // Two pairings only: each is an fsynced write of the devices file, and
+    // on a slow disk (a CI runner on network storage) 15 of them took
+    // longer than the test timeout.
+    // Nine wrong codes, then a good one: had it counted, that's the 10th
+    // and the next request would be a 429, not another 401.
+    for (let i = 0; i < 9; i++) expect((await from("203.0.113.5", `wrong-${i}`)).status).toBe(401);
+    expect((await from("203.0.113.5", CODE)).status).toBe(200);
+    expect((await from("203.0.113.5", "wrong-9")).status).toBe(401);
     const blocked = await from("203.0.113.5", CODE);
     expect(blocked.status).toBe(429);
     expect(blocked.body).toEqual({ error: "too many wrong pairing codes; try again later" });
+    // Another client behind the same proxy isn't blocked.
     expect((await from("198.51.100.1", CODE)).status).toBe(200);
   });
 
