@@ -1,3 +1,5 @@
+<img src="assets/mdvju-server-icon-256.png" alt="The mdvju server icon: an open book as the crown of a small tree, inside a ring of folk-art flowers" width="128" height="128">
+
 The server for the mdvju iPhone app (paid, 14-day free trial)
 
 # mdvju server

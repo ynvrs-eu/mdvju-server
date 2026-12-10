@@ -1,5 +1,7 @@
-# The image needs only the package files, src/ and shared/.
+# The image needs only the package files, src/, shared/ and the admin icon.
 *
+!assets/mdvju-server-icon-32.png
+!assets/mdvju-server-icon-180.png
 !package.json
 !package-lock.json
 !tsconfig.json

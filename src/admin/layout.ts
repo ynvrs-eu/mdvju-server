@@ -38,8 +38,9 @@ export function page(o: PageOptions): string {
   return html`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="same-origin">
-<title>${o.title} · mdvju server</title><link rel="stylesheet" href="/admin/style.css"></head>
-<body><header><strong>mdvju server</strong>${nav}</header>
+<title>${o.title} · mdvju server</title><link rel="stylesheet" href="/admin/style.css">
+<link rel="icon" type="image/png" sizes="32x32" href="/admin/favicon.png"><link rel="apple-touch-icon" href="/admin/icon.png"></head>
+<body><header><strong class="brand"><img src="/admin/icon.png" alt="" width="32" height="32">mdvju server</strong>${nav}</header>
 <main><h1>${o.title}</h1>
 ${o.notice ? html`<p class="notice" role="status">${o.notice}</p>` : ""}${o.error ? html`<p class="error" role="alert">${o.error}</p>` : ""}
 ${o.body}</main></body></html>
@@ -52,6 +53,8 @@ export const STYLE = `
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
 header { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; align-items: center; padding: .75rem 1rem; border-bottom: 1px solid var(--line); }
+.brand { display: flex; gap: .5rem; align-items: center; }
+.brand img { border-radius: 6px; background: #fff; }
 nav { display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: center; }
 nav a { color: var(--fg); text-decoration: none; }
 nav a[aria-current] { font-weight: 600; border-bottom: 2px solid var(--accent); }

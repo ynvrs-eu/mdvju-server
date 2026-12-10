@@ -1,5 +1,7 @@
 import express, { type NextFunction, type Request, type Response, type Router } from "express";
 import { randomBytes } from "crypto";
+import * as fs from "fs";
+import * as path from "path";
 import { ConfigError, resolveConfig, type Env } from "../config";
 import type { Runtime } from "../runtime";
 import { openAdminStore, type AdminRecord, type AdminStore } from "./admin-store";
@@ -158,6 +160,17 @@ export function suggestedPublicUrl(req: Request): string {
   return `${req.secure || !local ? "https" : "http"}://${host}`;
 }
 
+/**
+ * The icon, read once at start from assets/: the repository's own in
+ * src/, dist/assets/ in the image (the Dockerfile copies them there), both
+ * two folders up from this file.
+ */
+const ASSETS = path.join(__dirname, "..", "..", "assets");
+const ICONS: Record<string, Buffer> = {
+  "/icon.png": fs.readFileSync(path.join(ASSETS, "mdvju-server-icon-180.png")),
+  "/favicon.png": fs.readFileSync(path.join(ASSETS, "mdvju-server-icon-32.png")),
+};
+
 const CSP = "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 function retryPage(res: Response, wait: number, title: string): void {
@@ -250,6 +263,15 @@ export function createAdminRouter(ctx: AdminContext, pages: AdminRoutes[] = []):
   router.get("/style.css", (_req: Request, res: Response) => {
     res.type("css").send(STYLE);
   });
+
+  // The icon, like the stylesheet, before any sign-in: the setup and
+  // sign-in pages show it too. Two fixed files, nothing else is served.
+  for (const [route, png] of Object.entries(ICONS)) {
+    router.get(route, (_req: Request, res: Response) => {
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.type("png").send(png);
+    });
+  }
 
   // Where the password file stands decides which pages exist.
   router.use((req: Request, res: Response, next: NextFunction) => {

@@ -54,6 +54,9 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
+          # No logo label: the OCI spec defines none, and GHCR shows only
+          # source, description and licenses (its package page shows the
+          # owner's avatar, never a per-package logo).
           labels: |
             org.opencontainers.image.title=mdvju-server
             org.opencontainers.image.description=The server for the mdvju iPhone app: serves a Markdown vault from your own machine

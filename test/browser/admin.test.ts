@@ -52,6 +52,8 @@ describe.each(wanted)("%s", (name) => {
     // First start: every page leads to setup; the address is suggested.
     await page.goto(`${base}/admin`);
     expect(new URL(page.url()).pathname).toBe("/admin/setup");
+    // The header icon loads under the page's CSP, before any sign-in.
+    expect(await page.$eval("header img", (img) => (img as unknown as { naturalWidth: number }).naturalWidth)).toBe(180);
     expect(await page.inputValue('input[name="publicUrl"]')).toBe(base);
     await page.fill('input[name="code"]', h.setupCode());
     await page.fill('input[name="password"]', PASSWORD);

@@ -14,6 +14,8 @@ ENV NODE_ENV=production
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
+# The admin page's icon (src/admin/router.ts reads it from dist/assets).
+COPY assets/mdvju-server-icon-32.png assets/mdvju-server-icon-180.png ./dist/assets/
 
 # A fixed uid/gid (1001), so the files the server writes (ticked
 # checkboxes, home and favourites, the device registry) have a known

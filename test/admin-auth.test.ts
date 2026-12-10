@@ -168,6 +168,28 @@ describe("signing in", () => {
     }
   });
 
+  it("the icon needs no sign-in, before or after setup, and every page links it", async () => {
+    const fresh = makeVault({});
+    const before = makeAdmin(fresh);
+    for (const harness of [before, h]) {
+      for (const [url, size] of [["/admin/icon.png", 180], ["/admin/favicon.png", 32]] as const) {
+        const res = await get(harness, url);
+        expect(res.status, url).toBe(200);
+        expect(res.headers["content-type"]).toBe("image/png");
+        expect(res.headers["content-security-policy"]).toContain("img-src 'self'");
+        // A PNG's width and height are at bytes 16 and 20 of the IHDR chunk.
+        expect([res.body.readUInt32BE(16), res.body.readUInt32BE(20)]).toEqual([size, size]);
+      }
+    }
+    fresh.cleanup();
+    for (const url of ["/admin/icon.png/x", "/admin/icon.png.bak", "/admin/assets/mdvju-server-icon-180.png", "/admin/../assets/mdvju-server-icon-180.png"]) {
+      expect((await get(h, url)).status, url).not.toBe(200);
+    }
+    const login = await get(h, "/admin/login");
+    expect(login.text).toContain('<link rel="icon" type="image/png" sizes="32x32" href="/admin/favicon.png">');
+    expect(login.text).toContain('<img src="/admin/icon.png"');
+  });
+
   it("the 11th wrong password from one IP is a 429, even with the right password; 15 minutes later it may try again", async () => {
     for (let i = 0; i < 10; i++) expect((await post(h, "/admin/login", { password: `wrong ${i} xxxxxxx` })).status).toBe(401);
     const blocked = await post(h, "/admin/login", { password: PASSWORD });
