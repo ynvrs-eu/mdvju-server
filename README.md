@@ -1,4 +1,4 @@
-The server for the mdvju iPhone app (paid, 14-day free trial)
+The server for the mdvju iPhone app
 
 # mdvju server
 
