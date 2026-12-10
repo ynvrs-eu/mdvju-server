@@ -26,7 +26,7 @@ You don't need it. mdvju reads a folder in iCloud Drive or On My iPhone on its o
 
 - A machine that's always on and can read your vault folder (a NAS, a home server, or a small rented server), with **Docker** and docker compose. That's the supported way to run it.
 - An **HTTPS** address for it that your phone can reach. mdvju connects only over HTTPS, also on your home network or Tailscale. Put the server behind a reverse proxy (Caddy, nginx or Traefik), or use Tailscale's HTTPS certificates.
-- mdvju on your iPhone, during the free trial or bought. The server itself costs nothing.
+- mdvju on your iPhone
 
 ## Install
 
