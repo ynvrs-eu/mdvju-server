@@ -166,10 +166,20 @@ export function suggestedPublicUrl(req: Request): string {
  * two folders up from this file.
  */
 const ASSETS = path.join(__dirname, "..", "..", "assets");
-const ICONS: Record<string, Buffer> = {
-  "/icon.png": fs.readFileSync(path.join(ASSETS, "mdvju-server-icon-180.png")),
-  "/favicon.png": fs.readFileSync(path.join(ASSETS, "mdvju-server-icon-32.png")),
+// Read on first request, not at load: a missing assets/ folder (a custom
+// image) must cost only the icon (404), never the whole server.
+const ICONS: Record<string, string> = {
+  "/icon.png": "mdvju-server-icon-180.png",
+  "/favicon.png": "mdvju-server-icon-32.png",
 };
+const iconCache = new Map<string, Buffer | null>();
+function icon(file: string): Buffer | null {
+  if (!iconCache.has(file)) {
+    try { iconCache.set(file, fs.readFileSync(path.join(ASSETS, file))); }
+    catch { console.warn(`admin: icon ${file} not found in ${ASSETS}`); iconCache.set(file, null); }
+  }
+  return iconCache.get(file) ?? null;
+}
 
 const CSP = "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
@@ -266,8 +276,10 @@ export function createAdminRouter(ctx: AdminContext, pages: AdminRoutes[] = []):
 
   // The icon, like the stylesheet, before any sign-in: the setup and
   // sign-in pages show it too. Two fixed files, nothing else is served.
-  for (const [route, png] of Object.entries(ICONS)) {
+  for (const [route, file] of Object.entries(ICONS)) {
     router.get(route, (_req: Request, res: Response) => {
+      const png = icon(file);
+      if (!png) { res.status(404).end(); return; }
       res.setHeader("Cache-Control", "public, max-age=86400");
       res.type("png").send(png);
     });
