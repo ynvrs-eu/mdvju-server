@@ -66,6 +66,11 @@ const REQUESTS: { url: string; query?: Record<string, string> }[] = [
   ...files.filter((f) => !f.endsWith(".md")).map((f) => ({ url: "/resolve-embed", query: { link: path.basename(f) } })),
   { url: "/resolve-embed", query: { link: "image.png", from: "Home.md" } },
   { url: "/resolve-embed", query: { link: "Missing.png" } },
+  { url: "/state" },
+  ...notes.map((n) => ({ url: "/file", query: { path: n } })),
+  { url: "/file", query: { path: "Missing.md" } },
+  { url: "/file", query: { path: "../x.md" } },
+  { url: "/file", query: { path: "Attachments/image.png" } },
 ];
 
 const key = (r: { url: string; query?: Record<string, string> }) => `${r.url}?${new URLSearchParams(r.query ?? {}).toString()}`;

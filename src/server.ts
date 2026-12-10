@@ -82,6 +82,8 @@ export interface AppConfig {
    * (src/sources.ts; config.ts resolveConfig). Unset: the vault alone.
    */
   sources?: Source[];
+  /** Each configured source's 1.2 name with its id (config.ts legacyNames). Unset: each served source's id is its 1.2 name. */
+  legacyNames?: Record<string, string>;
   /** Where the unscoped resolve logs an ambiguous link (tests: collected). */
   log?: (line: string) => void;
   /**
@@ -231,7 +233,7 @@ export function createApp(config: AppConfig) {
   const app = express();
   const sources = config.sources === undefined ? vaultOnly(config.vaultRoot) : openSources(config.sources);
   const log = config.log ?? console.log;
-  const vault = openVault(sources);
+  const vault = openVault(sources, config.legacyNames);
   const index = createSourcesIndex(sources, config.indexTtlMs);
   const attachments = createAttachmentInfo(vault);
   const sharedToken = config.authToken ?? "";

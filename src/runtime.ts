@@ -67,6 +67,7 @@ export function createRuntime(env: Env, options: RuntimeOptions = {}): Runtime {
     createApp({
       vaultRoot: r.vaultRoot,
       sources: r.sources,
+      legacyNames: r.legacyNames,
       log,
       authToken: r.authToken,
       secretsDir: r.secretsDir,
@@ -149,14 +150,15 @@ export function prepareViewerState(config: ResolvedConfig, out: { log: (l: strin
 
   // Home and favourites: state2.json, made once from 1.2's state.json,
   // which is never written (viewer-state.ts readStoredState).
-  const layout = { primary: config.sources.find((s) => s.primary)!.id, ids: config.sources.map((s) => s.id) };
+  // 1.2 paths are mapped by each configured source's 1.2 name, served or not.
+  const layout = { primary: config.sources.find((s) => s.primary)!.id, names: config.legacyNames };
   try {
-    const seeded = seedStoredState(config.vaultRoot, layout);
-    if (seeded) (seeded.includes("can't be read") ? out.warn : out.log)(seeded);
+    const seeded = seedStoredState(config.vaultRoot, layout, config.unavailable);
+    if (seeded) (seeded.includes("can't be read") || seeded.includes("waiting for") ? out.warn : out.log)(seeded);
   } catch (err) {
     out.error(`viewer state: could not write state2.json: ${(err as Error).message}`);
   }
-  const unserved = unservedStateIds(config.vaultRoot, layout);
+  const unserved = unservedStateIds(config.vaultRoot, layout, config.sources.map((s) => s.id));
   if (unserved.length > 0) {
     out.log(`viewer state: home or favourites in sources not served now are kept and hidden: ${unserved.map((id) => `"${id}"`).join(", ")}`);
   }

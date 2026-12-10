@@ -205,7 +205,7 @@ ${addFolder}
         body: html`<p>The folder <code>${folder}</code> becomes the source <strong>${name}</strong>, with the id <code>${planned.entry.id!}</code>. The id is used in links and never changes; the name can be changed at any time.</p>
 ${planned.second ? html`<p class="notice">${SECOND_SOURCE_NOTE}</p>` : ""}
 <form method="post" action="/admin/sources/add/confirm" class="actions">${csrfField(signedIn(res).session.csrf)}
-<input type="hidden" name="folder" value="${folder}"><input type="hidden" name="name" value="${name}"><button>Add source</button> <a href="/admin/sources">Cancel</a></form>`,
+<input type="hidden" name="folder" value="${folder}"><input type="hidden" name="name" value="${name}"><input type="hidden" name="id" value="${planned.entry.id!}"><button>Add source</button> <a href="/admin/sources">Cancel</a></form>`,
       });
     }),
   );
@@ -215,10 +215,14 @@ ${planned.second ? html`<p class="notice">${SECOND_SOURCE_NOTE}</p>` : ""}
     asyncHandler(async (req: Request, res: Response) => {
       const folder = field(req, "folder");
       const name = field(req, "name").trim() || folder;
+      // The id the confirmation page showed: if the list changed since and
+      // the source would get another one, nothing is saved.
+      const shownId = field(req, "id");
       let added: SourceEntry | undefined;
       try {
         await change((list) => {
           added = plannedAdd(list, folder, name).entry;
+          if (added.id !== shownId) throw new Refused(`The sources changed meanwhile: this one would now get the id "${added.id}", not the "${shownId}" shown. Nothing was added; check the list and add it again.`);
           return [...list, added];
         });
       } catch (err) {

@@ -303,6 +303,102 @@
     "/resolve-embed?link=Missing.png": {
       "status": 200,
       "body": "{\"path\":null}"
+    },
+    "/state?": {
+      "status": 200,
+      "body": "{\"homePath\":null,\"favourites\":[]}"
+    },
+    "/file?path=Admonitions.md": {
+      "status": 200,
+      "body": "# Admonitions\n\n## Fence Admonitions\n\n```ad-note\ntitle: A note admonition\nBody of the **note** admonition with a [[Target Note]] link.\n```\n\n```ad-warning\nNo explicit title here.\n```\n\n```ad-tip\ntitle: Collapsed tip\ncollapse: closed\nHidden until expanded.\n```\n\n## Callouts\n\n> [!note]\n> A plain note callout.\n\n> [!warning] Custom callout title\n> Warning body, second line.\n\n> [!tip]- Folded callout\n> Folded by default.\n\n> An ordinary blockquote, not a callout.\n"
+    },
+    "/file?path=Diary%2F2026-01-01.md": {
+      "status": 200,
+      "body": "# 2026-01-01\n\n## Work log\n\n- [x] new year fixture entry\n"
+    },
+    "/file?path=Diary%2F2026-01-02.md": {
+      "status": 200,
+      "body": "# 2026-01-02\n\n## Work log\n\n- [ ] follow up on [[Basic Tasks]]\n"
+    },
+    "/file?path=Home.md": {
+      "status": 200,
+      "body": "# Fixture Home\n\nThe test app opens this note first (`state.json` sets it as home).\n\n## Start Here\n\n- [[Links]]\n- [[Basic Tasks]]\n- [[CRLF Tasks]]\n- [[Tables]]\n- [[Admonitions]]\n- [[Raw HTML]]\n\n## Projects\n\n- [[Alpha Plan]]\n- [[Beta Overview]]\n- [[Deep Note]]\n\n## Reference\n\n- [[Target Note]]\n- [[Aliased Note|the aliased note]]\n- [[Fixture Search Target]]\n- [[Large Note]]\n\n### Last Section\n\nPlain closing paragraph for scroll and outline tests.\n"
+    },
+    "/file?path=Links.md": {
+      "status": 200,
+      "body": "# Links\n\n## Wikilinks\n\nPlain: [[Target Note]].\n\nAliased: [[Target Note|a friendlier name]].\n\nHeading: [[Target Note#Second Heading]].\n\nBlock: [[Target Note#^block-one]].\n\nHeading plus alias: [[Target Note#Third Heading|jump to third]].\n\nBy frontmatter alias: [[Fixture Alias]].\n\nInto a nested folder: [[Deep Note]].\n\nMissing target: [[Does Not Exist]].\n\n## Embeds\n\n![[image.png]]\n\n![[clip.mp4]]\n\n## Inside Code\n\n`[[Inline Code Link]]` must stay literal.\n\n```\n[[Fenced Link]] must not be rewritten\n![[image.png]] must not be embedded\n```\n\n## External\n\nAn obsidian:// link: [open home](obsidian://open?vault=default&file=Home).\n"
+    },
+    "/file?path=Projects%2FAlpha%2FAlpha+Plan.md": {
+      "status": 200,
+      "body": "# Alpha Plan\n\nIntro paragraph under H1.\n\n## Goals\n\nFirst goal paragraph.\n\nSecond goal paragraph.\n\n### Sub Goal\n\n#### Level Four\n\n##### Level Five\n\n###### Level Six\n\nDeepest heading body.\n\n## Code\n\n```ts\n# not a heading inside a backtick fence\nconst x = 1;\n```\n\n~~~python\n## not a heading inside a tilde fence\nprint(\"x\")\n~~~\n\n## Timeline\n\n- [ ] kick off\n- [ ] review with [[Beta Overview]]\n"
+    },
+    "/file?path=Projects%2FAlpha%2FMeeting+Notes.md": {
+      "status": 200,
+      "body": "# Meeting Notes\n\n## 2026-01-05\n\nDiscussed [[Alpha Plan#Goals]].\n\n- [x] send minutes\n- [ ] book next meeting\n"
+    },
+    "/file?path=Projects%2FBeta%2FBeta+Overview.md": {
+      "status": 200,
+      "body": "# Beta Overview\n\n## Summary\n\nBeta links back to [[Alpha Plan]] and down to [[Deep Note]].\n\n## Status\n\nOngoing.\n"
+    },
+    "/file?path=Projects%2FBeta%2FDeep%2FDeeper%2FDeep+Note.md": {
+      "status": 200,
+      "body": "# Deep Note\n\nThree folders down. Back to [[Home]].\n\n## Deep Heading\n\nBody.\n"
+    },
+    "/file?path=Raw+HTML.md": {
+      "status": 200,
+      "body": "# Raw HTML\n\n## Line Breaks\n\nFirst line<br>second line<br/>third line.\n\n## Details\n\n<details>\n<summary>Click to expand</summary>\nHidden detail text.\n</details>\n\n<details><summary>Video clip</summary><video src=\"https://example.invalid/clip.mp4\" controls></video></details>\n\n<video src=\"https://example.invalid/bare.mp4\" controls></video>\n\n## Iframe\n\n<iframe src=\"https://example.invalid/embed\" width=\"300\" height=\"200\"></iframe>\n\n## Inline Tags\n\nSome <b>bold</b>, <i>italic</i> and <span style=\"color:red\">red</span> text.\n"
+    },
+    "/file?path=Reference%2FAliased+Note.md": {
+      "status": 200,
+      "body": "---\naliases:\n  - Fixture Alias\n  - Another Alias\ntags: [reference]\ncreated: 2026-01-01\n---\n# Aliased Note\n\nReachable as [[Fixture Alias]] via its frontmatter aliases.\n"
+    },
+    "/file?path=Reference%2FEdge+Cases.md": {
+      "status": 200,
+      "body": "---\naliases: [\"Edge, With Comma\", Edge Alt]\n---\n# Edge Cases\n\nEdge cases the other notes don't cover.\n\nAn embed whose target doesn't exist:\n\n![[missing.png]]\n\nA tilde fence containing a line that looks like a heading (must stay code, not become an outline entry):\n\n~~~\n# x\nnot a heading\n~~~\n\nClosing paragraph.\n"
+    },
+    "/file?path=Reference%2FEmpty+Note.md": {
+      "status": 200,
+      "body": ""
+    },
+    "/file?path=Reference%2FFixture+Search+Target.md": {
+      "status": 200,
+      "body": "# Fixture Search Target\n\nFound by searching the file opener for \"fixture\".\n"
+    },
+    "/file?path=Reference%2FFrontmatter+Only.md": {
+      "status": 200,
+      "body": "---\ntitle: Frontmatter Only\naliases: [Empty Note]\n---\n<!-- only an HTML comment after the frontmatter, no visible body -->\n"
+    },
+    "/file?path=Reference%2FTarget+Note.md": {
+      "status": 200,
+      "body": "# Target Note\n\nLanding point for link tests.\n\n## Second Heading\n\nParagraph under the second heading. ^block-one\n\n## Third Heading\n\nParagraph under the third heading.\n\n### Third Sub Heading\n\nEnd.\n"
+    },
+    "/file?path=Tables.md": {
+      "status": 200,
+      "body": "# Tables\n\n## Simple Table\n\n| Name | Status | Count |\n| ---- | :----: | ----: |\n| Alpha | open | 3 |\n| Beta | done | 12 |\n\n## Table With Links\n\n| Link | Note |\n| ---- | ---- |\n| [[Target Note\\|aliased in table]] | escaped pipe alias |\n| [[Target Note#Second Heading]] | heading link |\n| `a \\| b` | escaped pipe in code |\n"
+    },
+    "/file?path=Tasks%2FBasic+Tasks.md": {
+      "status": 200,
+      "body": "---\ntags: [tasks, fixture]\n---\n# Basic Tasks\n\n## Open and Done\n\n- [ ] open task one\n- [x] done task two\n- [X] done task with capital X\n- [ ] task with sp marker <!-- sp:4f9c2a1e-8b7d-4c3a-9e2f-1a2b3c4d5e6f -->\n\n## Nested\n\n- [ ] parent task\n    - [ ] indented child task\n    - [x] indented done child\n\n## Not Tasks\n\n```\n- [ ] task inside a code fence (must NOT be tappable)\n```\n\n~~~\n- [x] task inside a tilde fence (must NOT be tappable)\n~~~\n\n- a plain bullet, not a task\n- [ ]no space after bracket, not a task\n\n## Last\n\n- [ ] final task\n"
+    },
+    "/file?path=Tasks%2FCRLF+Tasks.md": {
+      "status": 200,
+      "body": "# CRLF Tasks\r\n\r\nThis note uses CRLF line endings.\r\n\r\n- [ ] crlf open task\r\n- [x] crlf done task\r\n- [ ] crlf task with marker <!-- sp:0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d -->\r\n\r\n## CRLF Heading\r\n\r\nTrailing paragraph.\r\n"
+    },
+    "/file?path=__HOME.md": {
+      "status": 200,
+      "body": "# Fixture Start Note\n\nThe app's hardcoded start note (`__HOME.md`). It's shown only when no home page and no last note are set; the fixture's `state.json` sets `Home.md` as home. It exists so a fresh launch doesn't show \"Page not found\" before the redirect to home.\n"
+    },
+    "/file?path=Missing.md": {
+      "status": 404,
+      "body": "{\"error\":\"file not found\"}"
+    },
+    "/file?path=..%2Fx.md": {
+      "status": 400,
+      "body": "{\"error\":\"path escapes vault root\"}"
+    },
+    "/file?path=Attachments%2Fimage.png": {
+      "status": 400,
+      "body": "{\"error\":\"only .md notes can be read or written\"}"
     }
   },
   "recentPages": [

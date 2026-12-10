@@ -10,7 +10,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { legacyToSourcePath, type LegacyLayout } from "../shared/source-paths";
 import { createRuntime, prepareViewerState, type Runtime } from "../src/runtime";
-import { readStoredState, seedStoredState } from "../src/viewer-state";
+import { ConflictError } from "../src/atomic-write";
+import { migrateViewerStateDir, readStoredState, seedStoredState, updateStoredState } from "../src/viewer-state";
 import { makeVault, type TestVault } from "./support";
 import { v120 } from "./v1.2.0";
 
@@ -112,6 +113,58 @@ describe("seeding state2.json from 1.2's state.json", () => {
   });
 });
 
+describe("seeding maps 1.2 names, not today's ids", () => {
+  it("a 1.2 source folder named like the vault, now vault-2: its paths go to vault-2", async () => {
+    fs.renameSync(path.join(sourcesDir, "Work"), path.join(sourcesDir, "vault"));
+    v.put(STATE, JSON.stringify({ homePath: "vault/W.md", favourites: ["Notes/A.md"] }));
+    const rt = start();
+    expect(rt.config().sources.map((s) => s.id)).toEqual(["vault", "vault-2"]);
+    expect(stored(STATE2)).toEqual({ homePath: "vault-2/W.md", favourites: ["vault/Notes/A.md"] });
+    expect((await get(rt, "/file?path=vault-2/W.md")).status).toBe(200);
+  });
+
+  it("a listed source whose id isn't its folder's name: mapped by the folder", () => {
+    fs.renameSync(path.join(sourcesDir, "Work"), path.join(sourcesDir, "work-notes"));
+    v.put(STATE, JSON.stringify({ homePath: "work-notes/W.md", favourites: ["Work/Own.md"] }));
+    v.put("settings.json", JSON.stringify({ version: 1, settings: {}, sources: [{ id: "vault", type: "folder", vault: true }, { id: "Work", type: "folder", folder: "work-notes" }] }), v.secrets);
+    start();
+    expect(stored(STATE2)).toEqual({ homePath: "Work/W.md", favourites: ["vault/Work/Own.md"] });
+  });
+
+  it("a listed source not mounted at the first start: no seeding until it is, said in the log; then mapped to it", async () => {
+    v.put(STATE, LEGACY);
+    v.put("settings.json", JSON.stringify({ version: 1, settings: {}, sources: [{ id: "vault", type: "folder", vault: true }, { id: "Work", type: "folder", folder: "Work" }] }), v.secrets);
+    fs.renameSync(path.join(sourcesDir, "Work"), path.join(path.dirname(v.root), "Work-aside"));
+    let rt = start();
+    expect(fs.existsSync(path.join(v.root, STATE2))).toBe(false);
+    expect(out.some((l) => l.includes('waiting for the sources "Work"'))).toBe(true);
+    // Meanwhile the API maps through the configured list, the missing source included: hidden, not moved into the vault.
+    expect((await get(rt, "/state")).body).toEqual({ homePath: null, favourites: ["Notes/A.md", "Workshop/X.md"] });
+
+    fs.renameSync(path.join(path.dirname(v.root), "Work-aside"), path.join(sourcesDir, "Work"));
+    rt = start();
+    expect(stored(STATE2)).toEqual({ homePath: "Work/W.md", favourites: ["vault/Notes/A.md", "vault/Workshop/X.md", "Work/W.md"] });
+  });
+});
+
+describe("two servers on one synced vault", () => {
+  it("a state2.json changed between the read and the write throws ConflictError, and the other change is kept", () => {
+    const layout = { primary: "vault", names: {} };
+    updateStoredState(v.root, layout, () => ({ homePath: "vault/Home.md", favourites: [] }));
+    const other = { homePath: "Work/W.md", favourites: [] };
+    expect(() =>
+      updateStoredState(v.root, layout, (state) => {
+        // Another server writes between this read and this write.
+        const later = new Date(Date.now() + 5000);
+        fs.writeFileSync(path.join(v.root, STATE2), JSON.stringify(other));
+        fs.utimesSync(path.join(v.root, STATE2), later, later);
+        return { ...state, favourites: ["vault/Notes/A.md"] };
+      }),
+    ).toThrow(ConflictError);
+    expect(stored(STATE2)).toEqual(other);
+  });
+});
+
 describe("state.json is never written", () => {
   it("stays byte for byte the same, with the same mtime, through startup, seeding, every write path and a source change", async () => {
     v.put(STATE, LEGACY);
@@ -192,7 +245,7 @@ describe("the source count changes", () => {
 });
 
 describe("readStoredState and seedStoredState directly", () => {
-  const layout = { primary: "vault", ids: ["vault", "Work"] };
+  const layout = { primary: "vault", names: { Work: "Work" } };
 
   it("reads state.json through the legacy rule while there's no state2.json, without writing", () => {
     v.put(STATE, LEGACY);
@@ -205,5 +258,19 @@ describe("readStoredState and seedStoredState directly", () => {
     v.put(STATE2, JSON.stringify({ homePath: null, favourites: [] }));
     v.put(STATE, LEGACY);
     expect(seedStoredState(v.root, layout)).toBeNull();
+  });
+});
+
+describe("the old state folder synced back", () => {
+  it("never wins over a .mdvju/ that has state2.json, whatever state.json's age", () => {
+    v.put(STATE2, JSON.stringify({ homePath: "vault/Home.md", favourites: [] }));
+    v.put(STATE, LEGACY);
+    v.put(".obsidian-mobile-viewer/state.json", JSON.stringify({ homePath: "Old.md", favourites: [] }));
+    const past = new Date(Date.UTC(2026, 0, 1));
+    fs.utimesSync(path.join(v.root, STATE), past, past);
+    const line = migrateViewerStateDir(v.root, 1234);
+    expect(line).toContain("kept .mdvju/");
+    expect(stored(STATE2)).toEqual({ homePath: "vault/Home.md", favourites: [] });
+    expect(fs.existsSync(path.join(v.root, ".obsidian-mobile-viewer.bak"))).toBe(true);
   });
 });

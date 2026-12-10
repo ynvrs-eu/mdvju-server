@@ -136,6 +136,29 @@ describe("resolveConfig: sources", () => {
     expect(ids({ VAULT_NAME: "" })[0]).toEqual(["vault", "vault", true]);
   });
 
+  it("skips, with a warning, a folder whose name can't be an id, also once numbering makes it too long", () => {
+    const long = "x".repeat(61);
+    for (const name of [long, "trailing ", "back\\slash", "ctl\u0007"]) fs.mkdirSync(path.join(sourcesDir, name));
+    fs.mkdirSync(path.join(sourcesDir, "Fine"));
+    const r = resolveConfig(baseEnv(), emptySettings());
+    expect(r.sources.map((s) => s.id)).toEqual(["vault", "Fine"]);
+    expect(r.warnings.filter((w) => w.startsWith("sources: skipped"))).toHaveLength(4);
+    const max = "y".repeat(59);
+    fs.mkdirSync(path.join(sourcesDir, max));
+    const numberedPast = resolveConfig({ ...baseEnv(), VAULT_NAME: max }, emptySettings());
+    expect(numberedPast.sources.map((s) => s.id)).toEqual([max, "Fine"]);
+    expect(numberedPast.warnings.join("\n")).toContain("at most 60");
+    // So the first admin save writes only ids resolveConfig accepts.
+    expect(() => resolveConfig(baseEnv(), { version: 1, settings: {}, sources: numberedPast.sourceList })).not.toThrow();
+  });
+
+  it("legacyNames maps each configured folder source's folder name to its id, served or not; unavailable lists the missing", () => {
+    fs.mkdirSync(path.join(sourcesDir, "work-notes"));
+    const r = resolveConfig(baseEnv(), withSettings({}, [{ id: "vault", type: "folder", vault: true }, { id: "Work", type: "folder", folder: "work-notes" }, { id: "Gone", type: "folder", folder: "gone" }, { id: "Repo", type: "git" }]));
+    expect(r.legacyNames).toEqual({ "work-notes": "Work", gone: "Gone" });
+    expect(r.unavailable).toEqual(["Gone"]);
+  });
+
   it("logs every id with its folder at every start, the main one marked", () => {
     fs.mkdirSync(path.join(sourcesDir, "Work"));
     expect(resolveConfig(baseEnv(), emptySettings()).notes).toContain(`sources: vault=${v.root} (main), Work=${path.join(sourcesDir, "Work")}`);

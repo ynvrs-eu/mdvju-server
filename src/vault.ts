@@ -9,7 +9,7 @@ import { toggleFavourite } from "../shared/viewer-state";
 import { ConflictError, GroupError, writeFileAtomic } from "./atomic-write";
 import { vaultOnly, type Sources } from "./sources";
 import { resolveVaultPath } from "./vault-path";
-import { readStoredState, writeStoredState } from "./viewer-state";
+import { readStoredState, updateStoredState } from "./viewer-state";
 
 /** Case-insensitive name order for /tree; one collator for the module (localeCompare with options builds one per call). */
 const byName = new Intl.Collator(undefined, { sensitivity: "base" }).compare;
@@ -50,11 +50,12 @@ export type Vault = ReturnType<typeof openVault>;
  * start with the source's id, and each is checked against its own
  * source's root. A plain folder is one source.
  */
-export function openVault(vault: Sources | string) {
+export function openVault(vault: Sources | string, legacyNames?: Record<string, string>) {
   const sources = typeof vault === "string" ? vaultOnly(vault) : vault;
   // Home and favourites live in the primary source, whichever source they name.
   const stateRoot = sources.primary.root;
-  const layout = { primary: sources.primary.id, ids: sources.all.map((s) => s.id) };
+  // How 1.2's state.json paths map, while there's no state2.json yet.
+  const layout = { primary: sources.primary.id, names: legacyNames ?? Object.fromEntries(sources.all.filter((s) => !s.primary).map((s) => [s.id, s.id])) };
 
   function resolve(rel: string): string {
     const located = sources.locate(rel);
@@ -148,13 +149,13 @@ export function openVault(vault: Sources | string) {
   }
 
   // A corrupt state file throws here, so a read-modify-write refuses
-  // instead of wiping every favourite.
+  // instead of wiping every favourite. A state file another server changed
+  // meanwhile is a 409: the app reloads and the user tries again.
   function updateState(edit: (state: ViewerState) => ViewerState): ViewerState {
     try {
-      const state = edit(readStoredState(stateRoot, layout));
-      writeStoredState(stateRoot, state);
-      return apiState(state);
-    } catch {
+      return apiState(updateStoredState(stateRoot, layout, edit));
+    } catch (err) {
+      if (err instanceof ConflictError) throw new VaultError("conflict", "home and favourites changed meanwhile -- reload and retry");
       throw new VaultError("io", "failed to update state");
     }
   }

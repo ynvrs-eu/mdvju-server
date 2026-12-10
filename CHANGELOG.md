@@ -17,7 +17,8 @@ What changed in each release of the mdvju server. Upgrading: see [docs/upgrade.m
 ### Changed
 
 - **With two or more sources, the top level is the list of sources**, and every path starts with its source's id: `Work/A.md` stays as it was, the vault's own paths gain `vault/`. Extra sources no longer sit among the vault's folders, so no vault folder is hidden behind a source of the same name any more. With the vault alone, nothing changes. See [docs/upgrade.md](docs/upgrade.md#from-12-to-13-sources).
-- **Home and favourites move to `.mdvju/state2.json`**, made once from `.mdvju/state.json`, which is never written again: a 1.2 server on the same vault, or going back to 1.2, still finds its own file as it was.
+- **Home and favourites move to `.mdvju/state2.json`**, made once from `.mdvju/state.json`, which is never written again: a 1.2 server on the same vault, or going back to 1.2, still finds its own file as it was. 1.2's paths are matched to sources by folder name; while a listed source is missing, the copy waits. A change another server made to `state2.json` meanwhile is a 409, not overwritten.
+- Env-only sources: a folder whose name can't be an id (over 60 characters, a trailing space, `\`, a control character) is skipped with a warning.
 - A link that doesn't say which source it's for is looked up in the vault first, then in the other sources in order. A link whose first folder is a source's id (`Work/Plan`) is tried both as the vault's folder and as that source; if both exist, the vault's wins.
 - A tick in a read-only source is refused with 403. No source type is read-only yet.
 - `PUBLIC_URL` is no longer needed to start: without it the server can't make pairing links (`POST /pairing-codes` answers 409) until it's set.

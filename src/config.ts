@@ -60,6 +60,14 @@ export interface ResolvedConfig {
    * a missing folder) kept in their place.
    */
   sourceList: SourceEntry[];
+  /**
+   * Each configured source's 1.2 name, with its id: for a folder source
+   * its folder's name, served or not. Home and favourites from 1.2's
+   * state.json are mapped with it (shared/source-paths.ts).
+   */
+  legacyNames: Record<string, string>;
+  /** The ids of configured sources that can't be served now (a folder not there). */
+  unavailable: string[];
   /** Whether the sources come from the settings file's list (else: the vault and every subfolder of SOURCES_DIR). */
   sourcesListed: boolean;
   /** What the log should say about the sources (overlaps, skipped entries). */
@@ -218,7 +226,7 @@ export function resolveConfig(env: Env, file: SettingsFile): ResolvedConfig {
   const warnings: string[] = [...corsWarnings];
   const notes: string[] = [];
   const sourcesListed = file.sources !== undefined;
-  const { sources, sourceList } = resolveSources(env, file, { vaultRoot, sourcesDir }, warnings, notes);
+  const { sources, sourceList, legacyNames, unavailable } = resolveSources(env, file, { vaultRoot, sourcesDir }, warnings, notes);
 
   if (sourcesDir && isWithin(sourcesDir, vaultRoot)) {
     warnings.push(`sources: SOURCES_DIR ${sourcesDir} is inside the vault ${vaultRoot}: its notes are indexed twice`);
@@ -249,6 +257,8 @@ export function resolveConfig(env: Env, file: SettingsFile): ResolvedConfig {
     demoPairing,
     sources,
     sourceList,
+    legacyNames,
+    unavailable,
     sourcesListed,
     warnings,
     notes,
@@ -280,28 +290,44 @@ function vaultName(env: Env, vaultRoot: string): string {
  * without one gets its id derived from its name. The VAULT_ROOT source is
  * always served: a list without it gets it first.
  */
-function resolveSources(env: Env, file: SettingsFile, sourceEnv: SourceEnv, warnings: string[], notes: string[]): { sources: Source[]; sourceList: SourceEntry[] } {
+function resolveSources(
+  env: Env,
+  file: SettingsFile,
+  sourceEnv: SourceEnv,
+  warnings: string[],
+  notes: string[],
+): { sources: Source[]; sourceList: SourceEntry[]; legacyNames: Record<string, string>; unavailable: string[] } {
   const mainName = vaultName(env, sourceEnv.vaultRoot);
   let list: SourceEntry[];
   // Without a list, the folders as found, unchecked, as in 1.2: a link to a
   // folder outside SOURCES_DIR (a host install) keeps working.
   const found = new Map<SourceEntry, FolderConfig>();
   if (file.sources === undefined) {
-    const folders = sourcesDirFolders(sourceEnv.sourcesDir, (m) => warnings.push(m));
+    // A folder name that can't be an id (too long, a trailing space, a
+    // control character) is skipped: a saved list couldn't hold it.
+    const folders = sourcesDirFolders(sourceEnv.sourcesDir, (m) => warnings.push(m)).filter((f) => {
+      const problem = sourceNameProblem(f.folder);
+      if (problem !== null) warnings.push(`sources: skipped ${f.root}: ${problem}`);
+      return problem === null;
+    });
     // A mount that appears after startup (a slow NFS share) is missed
     // until the next restart or save: say so rather than nothing.
     if (sourceEnv.sourcesDir && folders.length === 0) notes.push(`sources: no sources found in ${sourceEnv.sourcesDir}`);
     const bases = [mainName, ...folders.map((f) => f.folder)];
     const ids = numbered(bases, "-");
     const names = numbered(bases, " ");
-    list = [
-      { id: ids[0], name: names[0], type: "folder", vault: true },
-      ...folders.map((f, i) => {
-        const entry: SourceEntry = { id: ids[i + 1], name: names[i + 1], type: "folder", folder: f.folder };
-        found.set(entry, { root: f.root, vault: false, folder: f.folder });
-        return entry;
-      }),
-    ];
+    list = [{ id: ids[0], name: names[0], type: "folder", vault: true }];
+    folders.forEach((f, i) => {
+      // Numbering can take a name near the limit past it.
+      const problem = sourceNameProblem(ids[i + 1], "id") ?? sourceNameProblem(names[i + 1]);
+      if (problem !== null) {
+        warnings.push(`sources: skipped ${f.root}: ${problem}`);
+        return;
+      }
+      const entry: SourceEntry = { id: ids[i + 1], name: names[i + 1], type: "folder", folder: f.folder };
+      found.set(entry, { root: f.root, vault: false, folder: f.folder });
+      list.push(entry);
+    });
   } else {
     for (const entry of file.sources) {
       if (entry.id !== undefined) {
@@ -332,6 +358,7 @@ function resolveSources(env: Env, file: SettingsFile, sourceEnv: SourceEnv, warn
     }
   }
 
+  const unavailable: string[] = [];
   const served: { id: string; name: string; type: string; instance: SourceInstance; primary: boolean }[] = [];
   for (const entry of list) {
     const id = entry.id!;
@@ -348,6 +375,7 @@ function resolveSources(env: Env, file: SettingsFile, sourceEnv: SourceEnv, warn
       // A folder that isn't there (yet) is skipped, not fatal: a server
       // that exits here would crash-loop on a slow mount.
       if (err instanceof SourceUnavailable) {
+        unavailable.push(id);
         warnings.push(`sources: skipped "${id}": ${err.message}`);
         continue;
       }
@@ -366,5 +394,7 @@ function resolveSources(env: Env, file: SettingsFile, sourceEnv: SourceEnv, warn
     primary: s.primary,
     describe: () => s.instance.describe(),
   }));
-  return { sources, sourceList: list };
+  const legacyNames: Record<string, string> = {};
+  for (const e of list) if (e.type === "folder" && e.vault !== true && typeof e.folder === "string") legacyNames[e.folder] = e.id!;
+  return { sources, sourceList: list, legacyNames, unavailable };
 }

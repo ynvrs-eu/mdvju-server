@@ -19,22 +19,26 @@ import { normalizeVaultPath } from "./vault-path-rules";
 export interface LegacyLayout {
   /** The id of the source from VAULT_ROOT: where every path that names no other source belongs. */
   primary: string;
-  /** The ids of the sources served now. The primary's own id among them is ignored: a vault folder named like it stays in the vault. */
-  ids: readonly string[];
+  /**
+   * The 1.2 name of every other source configured now, served or not, with
+   * its id: a folder source's 1.2 name is its folder's name. The id may
+   * differ (numbered: a folder "vault" has the id "vault-2").
+   */
+  names: Readonly<Record<string, string>>;
 }
 
 /**
- * A path stored before sources had ids, as a canonical path: in the source
- * its first segment names (1.2.0's extra sources, whose ids are their
- * names), otherwise in the primary source. Exactly 1.2.0's locate: a path
- * in an extra source was normalized ("/Work//A.md" is "Work/A.md"), a path
- * in the vault was kept as it was given.
+ * A path stored before sources had ids, as a canonical path. Exactly
+ * 1.2.0's locate: a path whose first segment was an extra source's name
+ * was in that source, normalized ("/Work//A.md" is "Work/A.md"); every
+ * other path was in the vault, as it was given. The source's 1.2 name is
+ * replaced by its id now.
  */
 export function legacyToSourcePath(p: string, layout: LegacyLayout): string {
   const normalized = normalizeVaultPath(p);
   if (normalized !== null) {
     const first = normalized.split("/", 1)[0];
-    if (first !== layout.primary && layout.ids.includes(first)) return `${first}/${normalized.slice(first.length + 1)}`;
+    if (Object.prototype.hasOwnProperty.call(layout.names, first)) return `${layout.names[first]}/${normalized.slice(first.length + 1)}`;
   }
   return `${layout.primary}/${p}`;
 }

@@ -74,4 +74,4 @@ HTTP auth, missing query parameters and in-vault symlinks are tested in `src/rou
 
 ## source-paths
 
-`source-paths/*.json`: a list of `{ id, name, path, layout: { primary, ids }, expected }`. `legacyToSourcePath(path, layout)` must return `expected`: `<id>/<rest>` when the path's first segment is a served id other than `primary` (the path normalized, as 1.2.0 located it), else `<primary>/<path>` with the path as given.
+`source-paths/*.json`: a list of `{ id, name, path, layout: { primary, names }, expected }`. `names` maps each configured source's 1.2 name (a folder source's folder name), served or not, to its id now. `legacyToSourcePath(path, layout)` must return `expected`: `<names[first]>/<rest>` when the path's first segment is one of `names` (the path normalized, as 1.2.0 located it), else `<primary>/<path>` with the path as given.

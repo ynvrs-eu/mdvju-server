@@ -42,7 +42,10 @@ function backupName(dir: string, now: number): string {
  *
  * - Only the old folder: it's renamed to `.mdvju`.
  * - Only `.mdvju` (or neither): nothing to do.
- * - Both: the folder whose `state.json` is newer wins (a missing one counts
+ * - Both, and `.mdvju` holds `state2.json`: `.mdvju` wins. A server that
+ *   wrote state2.json never writes state.json again, so state.json's age
+ *   says nothing about which state is newer.
+ * - Both otherwise: the folder whose `state.json` is newer wins (a missing one counts
  *   as oldest; a tie keeps `.mdvju`). The loser is renamed to `<name>.bak`
  *   (`<name>.bak-<ms>` if a `.bak` is there already), so nothing is merged
  *   or deleted. If the old folder won, it then becomes `.mdvju`.
@@ -62,7 +65,7 @@ export function migrateViewerStateDir(vaultRoot: string, now: number = Date.now(
     fs.renameSync(oldDir, newDir);
     return `viewer state: moved ${OLD_VIEWER_STATE_DIR}/ to ${VIEWER_STATE_DIR}/`;
   }
-  if (stateMtime(oldDir) > stateMtime(newDir)) {
+  if (!fs.existsSync(path.join(newDir, "state2.json")) && stateMtime(oldDir) > stateMtime(newDir)) {
     const bak = backupName(newDir, now);
     fs.renameSync(newDir, bak);
     fs.renameSync(oldDir, newDir);
@@ -70,7 +73,7 @@ export function migrateViewerStateDir(vaultRoot: string, now: number = Date.now(
   }
   const bak = backupName(oldDir, now);
   fs.renameSync(oldDir, bak);
-  return `viewer state: both ${OLD_VIEWER_STATE_DIR}/ and ${VIEWER_STATE_DIR}/ existed; kept ${VIEWER_STATE_DIR}/ (newer state.json), the old one is now ${path.basename(bak)}/`;
+  return `viewer state: both ${OLD_VIEWER_STATE_DIR}/ and ${VIEWER_STATE_DIR}/ existed; kept ${VIEWER_STATE_DIR}/ (it has state2.json, or the newer state.json), the old one is now ${path.basename(bak)}/`;
 }
 
 /**
@@ -114,11 +117,28 @@ export function readStoredState(vaultRoot: string, layout: LegacyLayout): Viewer
   return parseViewerState(raw);
 }
 
-/** Writes state2.json, creating its hidden folder on first write. */
-export function writeStoredState(vaultRoot: string, state: ViewerState): void {
+/** Writes state2.json, creating its hidden folder on first write. `unchangedSince`: as writeFileAtomic's. */
+export function writeStoredState(vaultRoot: string, state: ViewerState, unchangedSince?: fs.Stats): void {
   const full = path.join(vaultRoot, VIEWER_STATE2_PATH);
   fs.mkdirSync(path.dirname(full), { recursive: true });
-  writeFileAtomic(full, JSON.stringify(state, null, 2) + "\n");
+  writeFileAtomic(full, JSON.stringify(state, null, 2) + "\n", unchangedSince);
+}
+
+/**
+ * A read-modify-write of the stored state. If state2.json changed between
+ * the read and the write (another server on the same synced vault), it
+ * throws ConflictError and writes nothing. Returns the new state.
+ */
+export function updateStoredState(vaultRoot: string, layout: LegacyLayout, edit: (state: ViewerState) => ViewerState): ViewerState {
+  let before: fs.Stats | undefined;
+  try {
+    before = fs.statSync(path.join(vaultRoot, VIEWER_STATE2_PATH));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  const state = edit(readStoredState(vaultRoot, layout));
+  writeStoredState(vaultRoot, state, before);
+  return state;
 }
 
 function fromLegacy(state: ViewerState, layout: LegacyLayout): ViewerState {
@@ -133,12 +153,19 @@ function fromLegacy(state: ViewerState, layout: LegacyLayout): ViewerState {
  * exist and state.json does. state.json is only read. Once state2.json
  * exists, later changes to state.json (a 1.2 server still writing it) are
  * not taken over. A state.json that can't be parsed seeds nothing, and the
- * write paths keep refusing until it's fixed or removed. The server runs
- * it at startup. Returns a line for the log, or null if there was nothing
- * to do.
+ * write paths keep refusing until it's fixed or removed.
+ *
+ * `waitingFor`: configured sources that can't be served now (a folder not
+ * mounted yet). Nothing is seeded while there are any: the result is kept
+ * for good, so it's made on a start where every source is there. The
+ * server runs it at startup. Returns a line for the log, or null if there
+ * was nothing to do.
  */
-export function seedStoredState(vaultRoot: string, layout: LegacyLayout): string | null {
+export function seedStoredState(vaultRoot: string, layout: LegacyLayout, waitingFor: readonly string[] = []): string | null {
   if (fs.existsSync(path.join(vaultRoot, VIEWER_STATE2_PATH)) || !fs.existsSync(path.join(vaultRoot, VIEWER_STATE_PATH))) return null;
+  if (waitingFor.length > 0) {
+    return `viewer state: home and favourites are not copied from ${VIEWER_STATE_PATH} to ${VIEWER_STATE2_PATH} yet: waiting for the sources ${waitingFor.map((id) => `"${id}"`).join(", ")}, which can't be served now. It happens on the first start with every source there.`;
+  }
   let legacy: ViewerState;
   try {
     legacy = readViewerState(vaultRoot);
@@ -155,7 +182,7 @@ export function seedStoredState(vaultRoot: string, layout: LegacyLayout): string
  * kept, and come back when the source does. For the startup log; [] when
  * the state can't be read.
  */
-export function unservedStateIds(vaultRoot: string, layout: LegacyLayout): string[] {
+export function unservedStateIds(vaultRoot: string, layout: LegacyLayout, served: readonly string[]): string[] {
   let state: ViewerState;
   try {
     state = readStoredState(vaultRoot, layout);
@@ -163,5 +190,5 @@ export function unservedStateIds(vaultRoot: string, layout: LegacyLayout): strin
     return [];
   }
   const ids = [state.homePath, ...state.favourites].filter((p): p is string => p !== null).map((p) => splitSourcePath(p).id);
-  return [...new Set(ids)].filter((id) => !layout.ids.includes(id));
+  return [...new Set(ids)].filter((id) => !served.includes(id));
 }

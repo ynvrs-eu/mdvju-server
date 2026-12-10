@@ -44,7 +44,8 @@ const fingerprint = (file: string) => (fs.existsSync(file) ? `${fs.readFileSync(
 async function add(folderName: string, name = "") {
   const preview = await form("/admin/sources/add", { type: "folder", folder: folderName, name });
   if (preview.status !== 200) return { preview, done: preview };
-  const done = await form("/admin/sources/add/confirm", { folder: folderName, name });
+  const id = /name="id" value="([^"]*)"/.exec(preview.text)![1];
+  const done = await form("/admin/sources/add/confirm", { folder: folderName, name, id });
   return { preview, done };
 }
 
@@ -112,9 +113,28 @@ describe("add", () => {
     expect(preview.text).toContain("<code>Old Notes</code>");
     expect(preview.text).not.toContain("With two sources");
     expect(settings()).toBeNull();
-    expect((await form("/admin/sources/add/confirm", { folder: "Other", name: "Old Notes" })).status).toBe(303);
+    expect((await form("/admin/sources/add/confirm", { folder: "Other", name: "Old Notes", id: "Old Notes" })).status).toBe(303);
     expect((await api("/tree")).body.folders).toEqual(["vault", "Work", "Old Notes"]);
     expect((await api("/search", { q: "o.md" })).body.results).toContain("Old Notes/O.md");
+  });
+
+  it("the confirm step saves only the id it showed: if the list changed meanwhile, nothing is added", async () => {
+    folder("Work");
+    folder("old");
+    saveSettings([{ id: "vault", type: "folder", vault: true }, { id: "Work", type: "folder", folder: "Work" }]);
+    await start();
+    folder("Other", { "O.md": "# O\n" });
+    const preview = await form("/admin/sources/add", { type: "folder", folder: "Other", name: "Old" });
+    expect(preview.text).toContain('name="id" value="Old"');
+    // Meanwhile a source with the id Old is added (in another tab, say).
+    saveSettings([{ id: "vault", type: "folder", vault: true }, { id: "Work", type: "folder", folder: "Work" }, { id: "Old", name: "Archive", type: "folder", folder: "old" }]);
+    const before = fs.readFileSync(settingsFile(), "utf-8");
+    const res = await form("/admin/sources/add/confirm", { folder: "Other", name: "Old", id: "Old" });
+    expect(res.status).toBe(400);
+    expect(res.text).toContain("changed meanwhile");
+    expect(fs.readFileSync(settingsFile(), "utf-8")).toBe(before);
+    // Without the id at all: refused too.
+    expect((await form("/admin/sources/add/confirm", { folder: "Other", name: "Other" })).status).toBe(400);
   });
 
   it("numbers the id past the ids in use; the name stays as given", async () => {
