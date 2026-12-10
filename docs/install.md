@@ -27,7 +27,7 @@ VAULT_HOST_PATH=/srv/notes
 The server runs as **uid 1001, gid 1001** inside the container, and the folder is mounted at `/vault`.
 
 - **Reading:** uid 1001 must be able to read every note and enter every folder. Notes that are world-readable (`644`, folders `755`) already are.
-- **Writing:** ticking a task in the app rewrites that note, and home and favourites are kept in `.mdvju/state.json` in the vault. For these the server needs write access to the notes and their folders. Without it everything else still works; ticks and favourites fail with an error in the app.
+- **Writing:** ticking a task in the app rewrites that note, and home and favourites are kept in `.mdvju/state2.json` in the vault. For these the server needs write access to the notes and their folders. Without it everything else still works; ticks and favourites fail with an error in the app.
 
 The server writes a note by putting a new file in its place, so it keeps the note's permissions and its **group**, and it refuses to write when it can't keep the group. So write access goes through a group: the notes must be group-writable, and their group must be one the container is in. Two ways:
 
@@ -262,13 +262,16 @@ sudo tar -C /path/to/mdvju-server -czf mdvju-secrets-$(date +%F).tar.gz secrets
 
 To restore, unpack it into the checkout and check it's still owned by 1001 with `0700` on the folder and `0600` on the files.
 
-Also worth keeping: `.env` (and `docker-compose.override.yml` and `Caddyfile` if you made them). Home and favourites live in the vault (`.mdvju/state.json`), so they're backed up with it.
+Also worth keeping: `.env` (and `docker-compose.override.yml` and `Caddyfile` if you made them). Home and favourites live in the vault (`.mdvju/state2.json`), so they're backed up with it.
 
-## 9. Several note sources
+## 9. Note sources
 
-One server can serve more than one folder of notes: the vault, plus any number of further **note sources**, each its own folder on the host (another Obsidian vault, a shared work folder). In the app, each source is a folder at the top of the vault, next to the vault's own folders. You browse, search, open, tick and favourite in it like in any folder.
+Every folder of notes the server serves is a **source**: the vault (`VAULT_ROOT`, `/vault` in Docker) is always one, and you can add more, each its own folder on the host (another Obsidian vault, a shared work folder). You browse, search, open, tick and favourite in every source alike.
 
-Each source is one volume, mounted at `/sources/<name>`. The name is the folder's name in the app. For example, in `docker-compose.override.yml` (or uncomment the example in `docker-compose.yml`):
+- **One source** (the vault alone, the usual case): the app shows the vault's folders directly, exactly as before there were sources.
+- **Two or more:** the app shows the sources at the top, each under its name, with an ⓘ for where it comes from, how many notes it has and when one last changed. Inside a source you see its own folders.
+
+Each extra source is one volume, mounted at `/sources/<folder>`. For example, in `docker-compose.override.yml` (or uncomment the example in `docker-compose.yml`):
 
 ```yaml
 services:
@@ -281,21 +284,46 @@ services:
           propagation: rslave
 ```
 
-Then `docker compose up -d`. The server reads the sources when it starts, and its log lists them (`sources: default=/vault, Work=/sources/Work`). To remove a source, remove its volume and run `docker compose up -d` again.
+Then `docker compose up -d`. To remove a source, remove its volume and run `docker compose up -d` again. (Or manage them on the [admin page](#managing-sources-from-the-admin-page).)
+
+### Ids and names
+
+Every source has an **id** and a **name**:
+
+- The **name** is what the app shows. Change it whenever you like (admin page); nothing else changes.
+- The **id** is used in links, in home and favourites, and, with two or more sources, at the start of every note's path (`Work/Plans/Q1.md`). It never changes once it's set, so renaming or reordering sources never breaks a link or a favourite.
+
+Where they come from:
+
+- **The vault:** its folder's name, so `vault` in Docker (the container sees `/vault`). Set `VAULT_NAME` in `.env` for another one, **before** you add a second source: changing it later changes the vault's id (see below).
+- **A folder under `/sources`:** the folder's name.
+- **The same name twice** (a folder under `/sources` called `vault`): the first keeps it, a later one is numbered: id `vault-2`, name `vault 2`.
+
+Without the admin page, the ids are worked out again from the folder names at every start. So an id changes if you rename a source's folder on the host, change `VAULT_NAME`, or add a folder whose name collides with an earlier one and so takes its number. Favourites in a source whose id changed are hidden (never deleted) and come back if you change it back. Every start logs the ids, so you can check: `sources: vault=/vault (main), Work=/sources/Work, vault-2=/sources/vault`. **The first change on the admin page saves the list with its ids, and from then on they're fixed**, whatever happens to the folders.
+
+### When a second source is added
+
+With one source, note paths have no prefix (`Plans/Q1.md`). Adding a second source puts the source's id in front of every path, the vault's too (`vault/Plans/Q1.md`). The server takes care of what it keeps:
+
+- **Home and favourites** are stored with the source's id whatever the number of sources (`.mdvju/state2.json` in the vault), so they move along by themselves, and back again if you go back to one source.
+- **Links** shared before (`mdvju.app/open#file=Plans/Q1`) keep working: a link that doesn't say which source it's for is looked up in the vault first, then in the other sources in order.
+- **The app** moves its own recent notes and last opened note along when it sees the change. An app older than 1.4 keeps working, but shows the source ids as folders at the top, and loses its recent notes and last opened note in the vault once.
+
+### Details
 
 - **Permissions:** the same as for the vault ([step 2](#2-the-vault-folder-and-its-permissions)): uid 1001 must read it, and write to it for ticks. Add `read_only: true` to a source's volume for one the server only reads.
-- **Names:** any folder name that doesn't start with `.`. A name starting with `.` is skipped, with a warning in the log.
-- **A vault folder with the same name:** if the vault itself has a top-level folder (or file) named like a source, the source wins and the vault's own folder is hidden, with a warning in the log. Pick a name the vault doesn't use.
-- **Links stay within their source.** A `[[link]]` or an embedded image in a note finds only notes and files in that note's own source, the way an Obsidian vault is closed. A link from the vault never opens a note in `Work`, and the other way round. (An app older than the first one with source support looks links up over every source.)
-- **Home and favourites** are kept in the vault's `.mdvju/state.json`, for every source: a source's notes can be the home page or a favourite.
+- **Folder names:** any name that doesn't start with `.`. A folder starting with `.` is skipped, with a warning in the log.
+- **No clash with the vault's own folders:** with two or more sources the top level is the sources only, so a vault folder named like a source is simply `vault/Work`, next to the source `Work`.
+- **Links stay within their source.** A `[[link]]` or an embedded image in a note finds only notes and files in that note's own source, the way an Obsidian vault is closed. A link from the vault never opens a note in `Work`, and the other way round.
+- **Home and favourites** are kept in the vault's `.mdvju/state2.json`, for every source. A server before 1.3 keeps them in `.mdvju/state.json`, which 1.3 reads once and never writes (see [upgrading](upgrade.md#from-12-to-13-sources)).
 - **Health:** the health check fails when any source is unreadable, or when a source that had notes at startup is empty (a stale network share shows up as an empty folder). Either restarts the whole server ([step 7](#7-keep-it-running)), the vault included. A source that is empty when the server starts (a new folder) doesn't fail it; the log warns about it.
 - **Mounted late:** the server finds its sources when it starts. A share mounted after that (a slow NFS mount) is picked up on the next restart, or when it's added on the admin page; the log says `sources: no sources found in /sources` when there were none.
 - **Not inside the vault:** don't mount a source inside the vault's folder, or the vault inside a source: its notes would be indexed twice. The log warns about it.
-- Every paired device sees every source. Different people with different notes still need a server each (below).
+- Every paired device sees every source, and its name, note count and last change. Different people with different notes still need a server each (below).
 
 ### Managing sources from the admin page
 
-The [admin page](#10-the-admin-page) adds, renames and removes sources without a restart. It can only choose among folders the container already sees under `/sources`: a web page can't add a Docker volume. So for sources managed there, mount one **parent folder** instead of one volume per source:
+The [admin page](#10-the-admin-page) lists every source, the vault included, and adds, renames, reorders and removes them without a restart. It can only choose among folders the container already sees under `/sources`: a web page can't add a Docker volume. So for sources managed there, mount one **parent folder** instead of one volume per source:
 
 ```yaml
 services:
@@ -308,11 +336,14 @@ services:
           propagation: rslave
 ```
 
-Every folder in `/srv/notes` is then offered on the Sources page, under a name you choose. Volumes mounted one by one at `/sources/<name>` keep working and show up there too.
+Every folder in `/srv/notes` is then offered on the Sources page. Volumes mounted one by one at `/sources/<folder>` keep working and show up there too.
 
-- **Until the first change** on the page, every folder under `/sources` is a source named after itself, as without the admin page. The first change saves the list, in `secrets/settings.json`; from then on only the folders on the list are served.
-- **Renaming** changes the name the app shows, not the folder. Home and favourites in that source move to the new name; a device shows the new name after it refreshes.
-- **Removing** takes it off the list; no file is touched.
+- **Until the first change** on the page, the sources are the vault and every folder under `/sources`, with ids from their folder names, as without the admin page. The first change saves the list, with the ids, in `secrets/settings.json`; from then on only the sources on the list are served, and their ids are fixed.
+- **Adding** shows the id the source will get before it's saved. The id comes from the name you give it, numbered if it's taken.
+- **Renaming** changes only the name the app shows; a device shows it after it refreshes. The id can't be changed: to get another id, remove the source and add it again (its favourites then stay with the old id, hidden).
+- **↑ / ↓** change the order the app shows the sources in.
+- **Removing** takes it off the list; no file is touched. Favourites in it are kept and come back if you add it again with the same id.
+- **The vault** can be renamed and moved, not removed: it's the `/vault` volume in `docker-compose.yml`.
 - **Still needs `docker-compose.yml`:** a folder outside the parent (another disk, a new network share), and a source the server may only read (`read_only: true` on its volume).
 
 ## 10. The admin page
@@ -414,4 +445,4 @@ docker compose exec server id                               # uid 1001 and the g
 
 - **Plain HTTP.** The app connects only over HTTPS.
 - **OIDC, SSO or user accounts.** Access is per device: a pairing link gives a device its own token.
-- **Several users with different vaults.** Every paired device sees everything the server serves (except dot-folders). For several vaults of your own, add them as [note sources](#9-several-note-sources). For another person's notes, run a second copy of the server on another port and address.
+- **Several users with different vaults.** Every paired device sees everything the server serves (except dot-folders). For several vaults of your own, add them as [note sources](#9-note-sources). For another person's notes, run a second copy of the server on another port and address.

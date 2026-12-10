@@ -58,6 +58,9 @@ export function openVault(vault: Sources | string) {
 
   function resolve(rel: string): string {
     const located = sources.locate(rel);
+    if (located === null && sources.prefixed && normalizeVaultPath(rel) !== null) {
+      throw new VaultError("invalid-path", "no such source: with several sources, every path starts with its source's id");
+    }
     const resolved = located === null ? null : resolveVaultPath(located.source.root, located.rel);
     if (resolved === null) throw new VaultError("invalid-path", "path escapes vault root");
     return resolved;

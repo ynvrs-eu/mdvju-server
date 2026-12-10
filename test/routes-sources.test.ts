@@ -76,7 +76,9 @@ describe("reading and writing inside a source", () => {
   });
 
   it("GET /file of an unprefixed path is a 400, as the shipped app's last note gets once", async () => {
-    expect((await http.get("/file", { path: "Home.md" })).status).toBe(400);
+    const old = await http.get("/file", { path: "Home.md" });
+    expect(old.status).toBe(400);
+    expect(old.body.error).toContain("source's id");
     expect((await http.get("/file", { path: "Work/Own.md" })).status).toBe(404);
   });
 

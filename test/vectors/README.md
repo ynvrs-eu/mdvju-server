@@ -5,6 +5,7 @@ Portable JSON test cases, shared with the mdvju app: the app runs the same files
 - `checkboxes/`: what counts as a task line and how a tick changes it (`shared/tasks.ts`, `shared/checkbox-edit.ts`, `shared/fences.ts`). Runners: `src/checkbox-edit.test.ts`, `src/fences.test.ts`.
 - `imagesize/`: an image's size from its first bytes (`shared/image-size.ts`). Runner: `src/image-size.test.ts`.
 - `source/`: what a vault source answers over a small vault, over the HTTP API. Runner: `src/source-vectors.test.ts`.
+- `source-paths/`: a path stored before sources had ids, as a canonical `<id>/<path>` (`shared/source-paths.ts` legacyToSourcePath): the server's state2.json seeding and the app's cache move both use it. Runner: `test/state2.test.ts`.
 
 ## Layout
 
@@ -66,7 +67,11 @@ Ops:
 - **`state`** → `GET /state`. **`setHome`** `{ path? }` → `POST /home`. **`toggleFavourite`** `{ path? }` → `POST /favourites/toggle`. Each answers `{ homePath, favourites }`. `path` is sent as given, any JSON type; left out, none is sent.
 - **`note`** `{ path }` → the note's raw text (`GET /file`). **`noteUnchanged`** `{ path }` → whether reading it again with the ETag the last `note` step read answers 304.
 - **`checkbox`** `{ path, line, checked, expectedLine?, base? }` → `POST /file/checkbox` as `{ baseMatched, etagIsCurrent }`: `etagIsCurrent` is whether the returned ETag reads as not modified right after. Fields are sent as given (any JSON type; `expectedLine` left out, none is sent). `base`: `"loaded"` sends the ETag of a read just before, `"stale"` one that matches no version, left out none.
-- **`stored`** → the stored state, parsed, or null if none is stored. **`storedRaw`** → the same, unparsed.
+- **`stored`** → the stored state, parsed, or null if none is stored. **`storedRaw`** → the same, unparsed. The backend stores `.mdvju/state2.json` with canonical paths (`vault/<path>`); its runner takes the `vault/` off, and reads `.mdvju/state.json` (the case's `state`) while no `state2.json` is written.
 - **`corruptBackup`**: the app's folder source only.
 
 HTTP auth, missing query parameters and in-vault symlinks are tested in `src/routes-*.test.ts`.
+
+## source-paths
+
+`source-paths/*.json`: a list of `{ id, name, path, layout: { primary, ids }, expected }`. `legacyToSourcePath(path, layout)` must return `expected`: `<id>/<rest>` when the path's first segment is a served id other than `primary` (the path normalized, as 1.2.0 located it), else `<primary>/<path>` with the path as given.

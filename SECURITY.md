@@ -24,7 +24,7 @@ Known limits, by design:
 Not in scope:
 
 - Your reverse proxy, TLS setup or host.
-- A vault you've chosen to serve: the server shows paired devices everything in it except dot-folders.
+- A vault or source you've chosen to serve: the server shows paired devices everything in it except dot-folders. That includes `GET /sources`, which gives every paired device each source's name and id, where it comes from (as the admin described it, never a path on the server), its note count and the time a note in it last changed.
 - The mdvju iPhone app itself: report app issues to the same address, but they're tracked separately.
 
 ## Supported versions
