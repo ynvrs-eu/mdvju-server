@@ -86,42 +86,120 @@ describe("resolveConfig", () => {
     expect(resolveConfig(baseEnv(), emptySettings()).publicUrl).toBeUndefined();
   });
 
-  it("with no sources list, every subfolder of SOURCES_DIR is a source, as before", () => {
+});
+
+describe("resolveConfig: sources", () => {
+  const ids = (env: Record<string, string>, file = emptySettings()) => resolveConfig({ ...baseEnv(), ...env }, file).sources.map((s) => [s.id, s.name, s.primary]);
+
+  it("with no list: the vault first, then every subfolder of SOURCES_DIR by name, ids and names from the folder names", () => {
     fs.mkdirSync(path.join(sourcesDir, "Work"));
     fs.mkdirSync(path.join(sourcesDir, "Archive"));
     const r = resolveConfig(baseEnv(), emptySettings());
     expect(r.sourcesListed).toBe(false);
-    expect(r.extraSources.map((s) => s.name)).toEqual(["Archive", "Work"]);
+    expect(r.sources.map((s) => [s.id, s.name, s.root, s.primary])).toEqual([
+      ["vault", "vault", v.root, true],
+      ["Archive", "Archive", path.join(sourcesDir, "Archive"), false],
+      ["Work", "Work", path.join(sourcesDir, "Work"), false],
+    ]);
+    expect(r.sourceList).toEqual([
+      { id: "vault", name: "vault", type: "folder", vault: true },
+      { id: "Archive", name: "Archive", type: "folder", folder: "Archive" },
+      { id: "Work", name: "Work", type: "folder", folder: "Work" },
+    ]);
   });
 
-  it("with a sources list, only its entries, under their own names; an unknown type or a missing folder is skipped with a warning", () => {
+  it("with no SOURCES_DIR: the vault alone", () => {
+    expect(resolveConfig({ VAULT_ROOT: v.root, SECRETS_DIR: v.secrets }, emptySettings()).sources.map((s) => s.id)).toEqual(["vault"]);
+  });
+
+  it("numbers a subfolder named like the vault: id vault-2, name vault 2; a gap is skipped", () => {
+    fs.mkdirSync(path.join(sourcesDir, "vault"));
+    expect(ids({})).toEqual([
+      ["vault", "vault", true],
+      ["vault-2", "vault 2", false],
+    ]);
+    fs.mkdirSync(path.join(sourcesDir, "vault-2"));
+    expect(ids({})).toEqual([
+      ["vault", "vault", true],
+      ["vault-3", "vault 2", false],
+      ["vault-2", "vault-2", false],
+    ]);
+  });
+
+  it("VAULT_NAME names the vault's source (and its id); one the rules refuse is a ConfigError", () => {
+    fs.mkdirSync(path.join(sourcesDir, "vault"));
+    expect(ids({ VAULT_NAME: "Notes" })).toEqual([
+      ["Notes", "Notes", true],
+      ["vault", "vault", false],
+    ]);
+    expect(() => resolveConfig({ ...baseEnv(), VAULT_NAME: "a/b" }, emptySettings())).toThrow(/VAULT_NAME: .*"\/"/);
+    expect(ids({ VAULT_NAME: "" })[0]).toEqual(["vault", "vault", true]);
+  });
+
+  it("logs every id with its folder at every start, the main one marked", () => {
+    fs.mkdirSync(path.join(sourcesDir, "Work"));
+    expect(resolveConfig(baseEnv(), emptySettings()).notes).toContain(`sources: vault=${v.root} (main), Work=${path.join(sourcesDir, "Work")}`);
+    expect(resolveConfig({ VAULT_ROOT: v.root, SECRETS_DIR: v.secrets }, emptySettings()).notes).toContain(`sources: vault=${v.root} (main)`);
+  });
+
+  it("with a list: its entries in its order, ids as saved; an unknown type or a missing folder is skipped with a warning", () => {
     fs.mkdirSync(path.join(sourcesDir, "work-notes"));
     fs.mkdirSync(path.join(sourcesDir, "unlisted"));
     const r = resolveConfig(
       baseEnv(),
       withSettings({}, [
-        { type: "folder", name: "Work", folder: "work-notes" },
-        { type: "git", name: "Repo", url: "https://example.invalid/repo.git" },
-        { type: "folder", name: "Gone", folder: "not-there" },
+        { id: "Work", name: "Job", type: "folder", folder: "work-notes" },
+        { id: "vault", name: "Notes", type: "folder", vault: true },
+        { id: "Repo", type: "git", url: "https://example.invalid/repo.git" },
+        { id: "Gone", type: "folder", folder: "not-there" },
       ]),
     );
     expect(r.sourcesListed).toBe(true);
-    expect(r.extraSources).toEqual([{ name: "Work", root: path.join(sourcesDir, "work-notes") }]);
+    expect(r.sources.map((s) => [s.id, s.name, s.root, s.primary])).toEqual([
+      ["Work", "Job", path.join(sourcesDir, "work-notes"), false],
+      ["vault", "Notes", v.root, true],
+    ]);
+    expect(r.sourceList.map((e) => e.id)).toEqual(["Work", "vault", "Repo", "Gone"]);
     expect(r.warnings.join("\n")).toMatch(/skipped "Repo": .*source type "git"/);
     expect(r.warnings.join("\n")).toMatch(/skipped "Gone": .*doesn't exist/);
   });
 
-  it("refuses a list with an invalid or duplicate name, and skips a folder outside SOURCES_DIR", () => {
+  it("a list without the vault gets it first; an entry saved without an id gets one from its name", () => {
     fs.mkdirSync(path.join(sourcesDir, "a"));
-    expect(() => resolveConfig(baseEnv(), withSettings({}, [{ type: "folder", name: ".hidden", folder: "a" }]))).toThrow(/may not start with "\."/);
-    expect(() =>
-      resolveConfig(baseEnv(), withSettings({}, [{ type: "folder", name: "A", folder: "a" }, { type: "folder", name: "A", folder: "a" }])),
-    ).toThrow(/used twice/);
+    fs.mkdirSync(path.join(sourcesDir, "b"));
+    const r = resolveConfig(baseEnv(), withSettings({}, [{ type: "folder", name: "vault", folder: "a" }, { id: "B", type: "folder", folder: "b" }]));
+    expect(r.sources.map((s) => [s.id, s.name, s.primary])).toEqual([
+      ["vault-2", "vault", true],
+      ["vault", "vault 2", false],
+      ["B", "B", false],
+    ]);
+  });
+
+  it("refuses an invalid id or name, a duplicate id, two vaults, and a folder entry with both or neither", () => {
+    fs.mkdirSync(path.join(sourcesDir, "a"));
+    const refused = (sources: SettingsFile["sources"]) => () => resolveConfig(baseEnv(), withSettings({}, sources));
+    expect(refused([{ id: ".hidden", type: "folder", folder: "a" }])).toThrow(/id may not start with "\."/);
+    expect(refused([{ id: "A", name: "x/y", type: "folder", folder: "a" }])).toThrow(/name may not contain "\/"/);
+    expect(refused([{ id: "A", type: "folder", folder: "a" }, { id: "A", type: "folder", folder: "a" }])).toThrow(/the id "A" is used twice/);
+    expect(refused([{ id: "A", type: "folder", vault: true }, { id: "B", type: "folder", vault: true }])).toThrow(/only one source can be the vault/);
+    expect(refused([{ id: "A", type: "folder", vault: true, folder: "a" }])).toThrow(/either "vault": true or a "folder"/);
+    expect(refused([{ id: "A", type: "folder" }])).toThrow(/needs "vault": true or a "folder"/);
+    expect(() => resolveConfig(baseEnv(), withSettings({}, [{ id: "A", type: "folder", folder: "a" }, { id: "B", type: "folder", folder: "a" }]))).not.toThrow();
+  });
+
+  it("skips a listed folder outside SOURCES_DIR", () => {
     fs.symlinkSync(v.outside, path.join(sourcesDir, "escape"), "dir");
     for (const folder of ["../vault", "escape", "..", "a/b"]) {
-      const r = resolveConfig(baseEnv(), withSettings({}, [{ type: "folder", name: "X", folder }]));
-      expect(r.extraSources, folder).toEqual([]);
+      const r = resolveConfig(baseEnv(), withSettings({}, [{ id: "X", type: "folder", folder }]));
+      expect(r.sources.map((s) => s.id), folder).toEqual(["vault"]);
     }
+  });
+
+  it("names are unique as shown: a later source with an earlier one's name is numbered", () => {
+    fs.mkdirSync(path.join(sourcesDir, "a"));
+    fs.mkdirSync(path.join(sourcesDir, "b"));
+    const r = resolveConfig(baseEnv(), withSettings({}, [{ id: "vault", type: "folder", vault: true, name: "Notes" }, { id: "A", name: "Notes", type: "folder", folder: "a" }, { id: "B", name: "Notes", type: "folder", folder: "b" }]));
+    expect(r.sources.map((s) => s.name)).toEqual(["Notes", "Notes 2", "Notes 3"]);
   });
 });
 
@@ -202,9 +280,9 @@ describe("runtime", () => {
     fs.writeFileSync(path.join(sourcesDir, "work", "W.md"), "# W\n");
     const rt = createRuntime({ ...baseEnv(), AUTH_TOKEN: TOKEN }, quiet);
     const tree = async () => (await request(rt.app).get("/tree").set("Authorization", `Bearer ${TOKEN}`)).body.folders;
-    expect(await tree()).toEqual(["work"]);
-    await rt.save((f) => ({ ...f, sources: [{ type: "folder", name: "Job", folder: "work" }] }));
-    expect(await tree()).toEqual(["Job"]);
+    expect(await tree()).toEqual(["vault", "work"]);
+    await rt.save((f) => ({ ...f, sources: [{ id: "Job", type: "folder", folder: "work" }, { id: "vault", type: "folder", vault: true }] }));
+    expect(await tree()).toEqual(["Job", "vault"]);
   });
 
   it("a request in flight during a swap completes on the old app", async () => {
@@ -217,7 +295,7 @@ describe("runtime", () => {
       const port = (server.address() as AddressInfo).port;
       const received = await new Promise<number>((resolve, reject) => {
         http
-          .get(`http://127.0.0.1:${port}/attachment?path=big.gif`, { agent: false, headers: { Authorization: `Bearer ${TOKEN}` } }, (res) => {
+          .get(`http://127.0.0.1:${port}/attachment?path=vault/big.gif`, { agent: false, headers: { Authorization: `Bearer ${TOKEN}` } }, (res) => {
             let bytes = 0;
             res.on("data", (chunk: Buffer) => (bytes += chunk.length));
             res.once("data", () => {
@@ -229,7 +307,7 @@ describe("runtime", () => {
           .on("error", reject);
       });
       expect(received).toBe(SIZE);
-      expect((await request(rt.app).get("/tree").set("Authorization", `Bearer ${TOKEN}`)).body.folders).toEqual([]);
+      expect((await request(rt.app).get("/tree").set("Authorization", `Bearer ${TOKEN}`)).body.folders).toEqual([]); // the vault alone, which has none
     } finally {
       server.close();
     }
@@ -253,9 +331,9 @@ describe("runtime", () => {
     fs.writeFileSync(path.join(sourcesDir, "real", "inside.md"), "# Inside\n");
     fs.writeFileSync(path.join(v.outside, "secret.md"), "# Outside\n");
     fs.symlinkSync(path.join(sourcesDir, "real"), path.join(sourcesDir, "link"), "dir");
-    fs.writeFileSync(path.join(v.secrets, "settings.json"), JSON.stringify({ version: 1, settings: {}, sources: [{ type: "folder", name: "Work", folder: "link" }] }));
+    fs.writeFileSync(path.join(v.secrets, "settings.json"), JSON.stringify({ version: 1, settings: {}, sources: [{ id: "Work", type: "folder", folder: "link" }] }));
     const rt = createRuntime({ ...baseEnv(), AUTH_TOKEN: TOKEN }, quiet);
-    expect(rt.config().extraSources[0].root).toBe(fs.realpathSync(path.join(sourcesDir, "real")));
+    expect(rt.config().sources.find((s) => s.id === "Work")!.root).toBe(fs.realpathSync(path.join(sourcesDir, "real")));
     const file = (p: string) => request(rt.app).get("/file").query({ path: p }).set("Authorization", `Bearer ${TOKEN}`);
     expect((await file("Work/inside.md")).status).toBe(200);
     fs.unlinkSync(path.join(sourcesDir, "link"));

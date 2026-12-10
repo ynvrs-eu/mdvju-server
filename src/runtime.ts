@@ -5,8 +5,9 @@ import { sweepStaleTempFiles } from "./atomic-write";
 import { ConfigError, expressTrustProxy, resolveConfig, type Env, type ResolvedConfig } from "./config";
 import { openRegistry, type DeviceRegistry } from "./devices";
 import { createApp, createPairLimiter } from "./server";
+import type { SourceInfo } from "../shared/api-types";
 import { openSettingsStore, SettingsFileError, type SettingsFile, type SettingsStore } from "./settings";
-import { migrateViewerStateDir, unservedStateFolders } from "./viewer-state";
+import { migrateViewerStateDir, seedStoredState, unservedStateIds } from "./viewer-state";
 import { devicesPages } from "./admin/devices-page";
 import { sourcesPages } from "./admin/sources-page";
 import { settingsPages } from "./admin/settings-page";
@@ -46,17 +47,10 @@ export interface Runtime {
    * ConfigError and changes nothing; so does an API app that fails to
    * build. Otherwise the file is written and the API app swapped. Returns
    * the new configuration.
-   *
-   * `beforeWrite` runs once the change is known to be good, just before the
-   * file is written (a source rename moves home and favourites there);
-   * `undo` takes it back if the write then fails.
    */
-  save(change: (file: SettingsFile) => SettingsFile, hooks?: SaveHooks): Promise<ResolvedConfig>;
-}
-
-export interface SaveHooks {
-  beforeWrite?: (next: ResolvedConfig) => void;
-  undo?: () => void;
+  save(change: (file: SettingsFile) => SettingsFile): Promise<ResolvedConfig>;
+  /** The sources served now, as GET /sources gives them (the admin page's list). */
+  sourceInfos(): Promise<SourceInfo[]>;
 }
 
 export function createRuntime(env: Env, options: RuntimeOptions = {}): Runtime {
@@ -72,7 +66,8 @@ export function createRuntime(env: Env, options: RuntimeOptions = {}): Runtime {
   const build = (r: ResolvedConfig) =>
     createApp({
       vaultRoot: r.vaultRoot,
-      extraSources: r.extraSources,
+      sources: r.sources,
+      log,
       authToken: r.authToken,
       secretsDir: r.secretsDir,
       publicUrl: r.publicUrl,
@@ -96,29 +91,21 @@ export function createRuntime(env: Env, options: RuntimeOptions = {}): Runtime {
     config: () => resolved,
     settings,
     devices,
-    async save(change, hooks = {}) {
-      let prepared = false;
-      try {
-        const { next, built } = await settings.update((file) => {
-          const data = change(file);
-          // Resolved and built before anything is written: if either
-          // fails, the file keeps what's being served.
-          const next = resolveConfig(env, data);
-          const built = build(next);
-          hooks.beforeWrite?.(next);
-          prepared = true;
-          return { data, result: { next, built } };
-        });
-        api = built;
-        applyTrustProxy(next);
-        resolved = next;
-        for (const w of next.warnings) warn(w);
-        return next;
-      } catch (err) {
-        // The write itself failed after beforeWrite: take it back.
-        if (prepared) hooks.undo?.();
-        throw err;
-      }
+    sourceInfos: () => (api.locals.sourceInfos as () => Promise<SourceInfo[]>)(),
+    async save(change) {
+      const { next, built } = await settings.update((file) => {
+        const data = change(file);
+        // Resolved and built before anything is written: if either
+        // fails, the file keeps what's being served.
+        const next = resolveConfig(env, data);
+        const built = build(next);
+        return { data, result: { next, built } };
+      });
+      api = built;
+      applyTrustProxy(next);
+      resolved = next;
+      for (const w of next.warnings) warn(w);
+      return next;
     },
   };
 
@@ -143,6 +130,38 @@ const ADMIN_PAGES: AdminRoutes[] = [devicesPages, sourcesPages, settingsPages];
 /** How long a stopping server waits for responses in flight (docker stop waits 10 s). */
 const SHUTDOWN_GRACE_MS = 5_000;
 
+/**
+ * The viewer state at startup: the state folder moved to .mdvju/ (an old
+ * name), state2.json made once from 1.2's state.json, and the sources that
+ * home or favourites name but that aren't served now, listed once. Never
+ * fatal: a server that exits here would crash-loop, and the vault itself
+ * is still readable.
+ */
+export function prepareViewerState(config: ResolvedConfig, out: { log: (l: string) => void; warn: (l: string) => void; error: (l: string) => void }): void {
+  try {
+    const moved = migrateViewerStateDir(config.vaultRoot);
+    // Both folders at once means the old one came back (a rollback, or a
+    // device syncing it back): worth a warning.
+    if (moved) (moved.includes(" both ") ? out.warn : out.log)(moved);
+  } catch (err) {
+    out.error(`viewer state: could not move the state folder to .mdvju/: ${(err as Error).message}`);
+  }
+
+  // Home and favourites: state2.json, made once from 1.2's state.json,
+  // which is never written (viewer-state.ts readStoredState).
+  const layout = { primary: config.sources.find((s) => s.primary)!.id, ids: config.sources.map((s) => s.id) };
+  try {
+    const seeded = seedStoredState(config.vaultRoot, layout);
+    if (seeded) (seeded.includes("can't be read") ? out.warn : out.log)(seeded);
+  } catch (err) {
+    out.error(`viewer state: could not write state2.json: ${(err as Error).message}`);
+  }
+  const unserved = unservedStateIds(config.vaultRoot, layout);
+  if (unserved.length > 0) {
+    out.log(`viewer state: home or favourites in sources not served now are kept and hidden: ${unserved.map((id) => `"${id}"`).join(", ")}`);
+  }
+}
+
 /** The server's startup: `npm start`, the container's CMD. */
 export function main(env: Env = process.env): void {
   let runtime: Runtime;
@@ -157,23 +176,10 @@ export function main(env: Env = process.env): void {
   for (const line of config.notes) console.log(line);
   for (const line of config.warnings) console.warn(line);
 
-  // A failed move is logged, not fatal: a server that exits here would
-  // crash-loop, and the vault itself is still readable.
-  try {
-    const moved = migrateViewerStateDir(config.vaultRoot);
-    // Both folders at once means the old one came back (a rollback, or a
-    // device syncing it back): worth a warning.
-    if (moved) (moved.includes(" both ") ? console.warn : console.log)(moved);
-  } catch (err) {
-    console.error(`viewer state: could not move the state folder to .mdvju/: ${(err as Error).message}`);
-  }
-
-  for (const top of unservedStateFolders(config.vaultRoot, config.extraSources.map((s) => s.name))) {
-    console.warn(`viewer state: home or favourites point into "${top}", which is neither a source nor a vault folder (a source renamed or removed?)`);
-  }
+  prepareViewerState(config, { log: console.log, warn: console.warn, error: console.error });
 
   // Checkbox writes can happen in any source, so a crash can leave a temp file in any of them.
-  for (const root of [config.vaultRoot, ...config.extraSources.map((s) => s.root)]) {
+  for (const root of config.sources.map((s) => s.root)) {
     const swept = sweepStaleTempFiles(root);
     if (swept.length > 0) console.log(`removed ${swept.length} stale temp file(s): ${swept.join(", ")}`);
   }

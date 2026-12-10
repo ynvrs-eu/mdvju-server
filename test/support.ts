@@ -8,7 +8,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { createApp, type AppConfig } from "../src/server";
-import type { Source } from "../src/sources";
+import { folderSource, type Source } from "../src/sources";
 
 export interface TestVault {
   /** The vault root. */
@@ -78,15 +78,20 @@ export function makeEscapeSymlink(v: TestVault) {
 }
 
 /**
- * Creates the folder of a note source named `name` beside the vault (in
+ * Creates the folder of a note source with the id `id` beside the vault (in
  * `<tmp>/sources/`, removed by `v.cleanup()`), writes `files` into it, and
- * returns it as a Source for AppConfig.extraSources.
+ * returns it as a Source for AppConfig.sources (with vaultSource(v) first).
  */
-export function makeSource(v: TestVault, name: string, files: Record<string, string | Buffer> = {}): Source {
-  const root = path.join(path.dirname(v.root), "sources", name);
+export function makeSource(v: TestVault, id: string, files: Record<string, string | Buffer> = {}): Source {
+  const root = path.join(path.dirname(v.root), "sources", id);
   fs.mkdirSync(root, { recursive: true });
   for (const [relPath, content] of Object.entries(files)) v.put(relPath, content, root);
-  return { name, root };
+  return folderSource(id, root, { folder: id });
+}
+
+/** The vault `v` as the primary source, with the id "vault" (its folder's name). */
+export function vaultSource(v: TestVault): Source {
+  return folderSource("vault", v.root, { primary: true });
 }
 
 /** The app over `v`, with `v.secrets` as its secrets folder; `config` adds to or overrides that. */
@@ -115,6 +120,7 @@ export const ROUTES: { method: "get" | "post"; url: string; query?: Record<strin
   { method: "get", url: "/resolve", query: { link: "Note" } },
   { method: "get", url: "/resolve-embed", query: { link: "pic.png" } },
   { method: "get", url: "/attachment", query: { path: "pic.png" } },
+  { method: "get", url: "/sources" },
 ];
 
 /** The one route besides POST /pair that takes no credential: the healthcheck (B-health-01). */

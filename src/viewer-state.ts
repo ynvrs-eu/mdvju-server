@@ -2,7 +2,8 @@ import * as fs from "fs";
 import * as path from "path";
 import type { ViewerState } from "../shared/api-types";
 import { parseViewerState } from "../shared/viewer-state";
-import { ConflictError, writeFileAtomic } from "./atomic-write";
+import { legacyToSourcePath, splitSourcePath, type LegacyLayout } from "../shared/source-paths";
+import { writeFileAtomic } from "./atomic-write";
 
 /**
  * Home page + favourites, shared across every install that talks to this
@@ -14,7 +15,10 @@ import { ConflictError, writeFileAtomic } from "./atomic-write";
 export const VIEWER_STATE_DIR = ".mdvju";
 /** The folder's name before the mdvju rename. */
 export const OLD_VIEWER_STATE_DIR = ".obsidian-mobile-viewer";
+/** Home and favourites as 1.2 servers keep them: read, never written. */
 const VIEWER_STATE_PATH = path.join(VIEWER_STATE_DIR, "state.json");
+/** Home and favourites as this server keeps them (readStoredState). */
+export const VIEWER_STATE2_PATH = path.join(VIEWER_STATE_DIR, "state2.json");
 
 /** The modification time of `<dir>/state.json` in ms, or -Infinity if there is none. */
 function stateMtime(dir: string): number {
@@ -70,11 +74,10 @@ export function migrateViewerStateDir(vaultRoot: string, now: number = Date.now(
 }
 
 /**
- * Reads the viewer state file -- empty defaults if it doesn't exist yet
- * (shared/viewer-state.ts parseViewerState, as the folder source reads its
- * copy). Throws if it exists but can't be parsed: a read-modify-write on top of
- * empty defaults would wipe every favourite, so the
- * write paths must refuse instead. GET /state catches and shows defaults.
+ * Reads 1.2's state.json, as 1.2 does -- empty defaults if it doesn't
+ * exist (shared/viewer-state.ts parseViewerState, as the folder source
+ * reads its copy). Throws if it exists but can't be parsed. Only ever read
+ * (readStoredState, seedStoredState).
  */
 export function readViewerState(vaultRoot: string): ViewerState {
   let raw: string | null;
@@ -87,67 +90,78 @@ export function readViewerState(vaultRoot: string): ViewerState {
   return parseViewerState(raw);
 }
 
-/** Writes the viewer state file, creating its hidden folder on first write. */
-export function writeViewerState(vaultRoot: string, state: ViewerState): void {
-  const full = path.join(vaultRoot, VIEWER_STATE_PATH);
+/**
+ * Home and favourites as this server stores them: `.mdvju/state2.json`,
+ * every path canonical ("<source id>/<path in it>", shared/source-paths.ts)
+ * whatever the number of sources, so adding or removing a source never
+ * rewrites it. `state.json` is never written: a 1.2 server reading the
+ * same vault (a downgrade, a second server, a synced copy) keeps its own
+ * file, which goes stale but never breaks.
+ *
+ * Until state2.json exists, the state is state.json's, each path read
+ * with legacyToSourcePath (1.2.0's rule). Throws if the file in use can't
+ * be parsed: a read-modify-write on top of empty defaults would wipe every
+ * favourite, so the write paths refuse instead.
+ */
+export function readStoredState(vaultRoot: string, layout: LegacyLayout): ViewerState {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(path.join(vaultRoot, VIEWER_STATE2_PATH), "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    return fromLegacy(readViewerState(vaultRoot), layout);
+  }
+  return parseViewerState(raw);
+}
+
+/** Writes state2.json, creating its hidden folder on first write. */
+export function writeStoredState(vaultRoot: string, state: ViewerState): void {
+  const full = path.join(vaultRoot, VIEWER_STATE2_PATH);
   fs.mkdirSync(path.dirname(full), { recursive: true });
   writeFileAtomic(full, JSON.stringify(state, null, 2) + "\n");
 }
 
+function fromLegacy(state: ViewerState, layout: LegacyLayout): ViewerState {
+  return {
+    homePath: state.homePath === null ? null : legacyToSourcePath(state.homePath, layout),
+    favourites: state.favourites.map((f) => legacyToSourcePath(f, layout)),
+  };
+}
+
 /**
- * The top-level folders that home or a favourite points into, but that are
- * neither a source (`sourceNames`) nor a folder in the vault: a source
- * renamed or removed without them moving along (a crash between the two
- * writes, say). For the startup log; [] when the state can't be read.
+ * Makes state2.json from state.json, once: only while state2.json doesn't
+ * exist and state.json does. state.json is only read. Once state2.json
+ * exists, later changes to state.json (a 1.2 server still writing it) are
+ * not taken over. A state.json that can't be parsed seeds nothing, and the
+ * write paths keep refusing until it's fixed or removed. The server runs
+ * it at startup. Returns a line for the log, or null if there was nothing
+ * to do.
  */
-export function unservedStateFolders(vaultRoot: string, sourceNames: Iterable<string>): string[] {
+export function seedStoredState(vaultRoot: string, layout: LegacyLayout): string | null {
+  if (fs.existsSync(path.join(vaultRoot, VIEWER_STATE2_PATH)) || !fs.existsSync(path.join(vaultRoot, VIEWER_STATE_PATH))) return null;
+  let legacy: ViewerState;
+  try {
+    legacy = readViewerState(vaultRoot);
+  } catch {
+    return `viewer state: ${VIEWER_STATE_PATH} can't be read, so home and favourites aren't copied to ${VIEWER_STATE2_PATH}; fix or remove it`;
+  }
+  writeStoredState(vaultRoot, fromLegacy(legacy, layout));
+  return `viewer state: home and favourites copied from ${VIEWER_STATE_PATH} to ${VIEWER_STATE2_PATH} (${VIEWER_STATE_PATH} is left as it was, for 1.2 servers)`;
+}
+
+/**
+ * The source ids that home or a favourite is stored under but that aren't
+ * served now (a source removed, or its folder missing): those entries are
+ * kept, and come back when the source does. For the startup log; [] when
+ * the state can't be read.
+ */
+export function unservedStateIds(vaultRoot: string, layout: LegacyLayout): string[] {
   let state: ViewerState;
   try {
-    state = readViewerState(vaultRoot);
+    state = readStoredState(vaultRoot, layout);
   } catch {
     return [];
   }
-  const served = new Set(sourceNames);
-  const tops = [state.homePath, ...state.favourites].filter((p): p is string => p !== null && p.includes("/")).map((p) => p.split("/", 1)[0]);
-  return [...new Set(tops)].filter((top) => !served.has(top) && !fs.existsSync(path.join(vaultRoot, top)));
-}
-
-/** `p` with its leading folder `from` replaced by `to`; other paths as they are. */
-function movedPath(p: string, from: string, to: string): string {
-  if (p === from) return to;
-  return p.startsWith(`${from}/`) ? `${to}${p.slice(from.length)}` : p;
-}
-
-/**
- * Moves home and favourites from the top-level folder `from` to `to`: a
- * source was renamed (admin UI), and the state holds API paths. Read and
- * written like every state change, plus the atomic write's conflict check:
- * if something else (Syncthing) replaced the file meanwhile, it's read
- * again and the move done on that copy. Returns whether anything changed.
- * Throws if the file is corrupt (nothing is written over it) or keeps
- * changing.
- */
-export function moveStatePrefix(vaultRoot: string, from: string, to: string): boolean {
-  const full = path.join(vaultRoot, VIEWER_STATE_PATH);
-  for (let attempt = 0; ; attempt++) {
-    let before: fs.Stats | undefined;
-    try {
-      before = fs.statSync(full);
-    } catch {
-      before = undefined;
-    }
-    const state = readViewerState(vaultRoot);
-    const next: ViewerState = {
-      homePath: state.homePath === null ? null : movedPath(state.homePath, from, to),
-      // A favourite already under the new name isn't listed twice.
-      favourites: [...new Set(state.favourites.map((f) => movedPath(f, from, to)))],
-    };
-    if (next.homePath === state.homePath && next.favourites.length === state.favourites.length && next.favourites.every((f, i) => f === state.favourites[i])) return false;
-    try {
-      writeFileAtomic(full, JSON.stringify(next, null, 2) + "\n", before);
-      return true;
-    } catch (err) {
-      if (!(err instanceof ConflictError) || attempt >= 2) throw err;
-    }
-  }
+  const ids = [state.homePath, ...state.favourites].filter((p): p is string => p !== null).map((p) => splitSourcePath(p).id);
+  return [...new Set(ids)].filter((id) => !layout.ids.includes(id));
 }

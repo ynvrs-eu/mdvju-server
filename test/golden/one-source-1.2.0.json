@@ -1,0 +1,318 @@
+{
+  "answers": {
+    "/tree?": {
+      "status": 200,
+      "body": "{\"folders\":[\"Attachments\",\"Diary\",\"Projects\",\"Reference\",\"Tasks\"],\"files\":[\"__HOME.md\",\"Admonitions.md\",\"Home.md\",\"Links.md\",\"Raw HTML.md\",\"Tables.md\"],\"pdfs\":[]}"
+    },
+    "/tree?path=": {
+      "status": 200,
+      "body": "{\"folders\":[\"Attachments\",\"Diary\",\"Projects\",\"Reference\",\"Tasks\"],\"files\":[\"__HOME.md\",\"Admonitions.md\",\"Home.md\",\"Links.md\",\"Raw HTML.md\",\"Tables.md\"],\"pdfs\":[]}"
+    },
+    "/tree?path=Attachments": {
+      "status": 200,
+      "body": "{\"folders\":[],\"files\":[],\"pdfs\":[\"Attachments/render-sample.pdf\"]}"
+    },
+    "/tree?path=Diary": {
+      "status": 200,
+      "body": "{\"folders\":[],\"files\":[\"Diary/2026-01-01.md\",\"Diary/2026-01-02.md\"],\"pdfs\":[]}"
+    },
+    "/tree?path=Projects": {
+      "status": 200,
+      "body": "{\"folders\":[\"Projects/Alpha\",\"Projects/Beta\"],\"files\":[],\"pdfs\":[]}"
+    },
+    "/tree?path=Projects%2FAlpha": {
+      "status": 200,
+      "body": "{\"folders\":[],\"files\":[\"Projects/Alpha/Alpha Plan.md\",\"Projects/Alpha/Meeting Notes.md\"],\"pdfs\":[]}"
+    },
+    "/tree?path=Projects%2FBeta": {
+      "status": 200,
+      "body": "{\"folders\":[\"Projects/Beta/Deep\"],\"files\":[\"Projects/Beta/Beta Overview.md\"],\"pdfs\":[]}"
+    },
+    "/tree?path=Projects%2FBeta%2FDeep": {
+      "status": 200,
+      "body": "{\"folders\":[\"Projects/Beta/Deep/Deeper\"],\"files\":[],\"pdfs\":[]}"
+    },
+    "/tree?path=Projects%2FBeta%2FDeep%2FDeeper": {
+      "status": 200,
+      "body": "{\"folders\":[],\"files\":[\"Projects/Beta/Deep/Deeper/Deep Note.md\"],\"pdfs\":[]}"
+    },
+    "/tree?path=Reference": {
+      "status": 200,
+      "body": "{\"folders\":[],\"files\":[\"Reference/Aliased Note.md\",\"Reference/Edge Cases.md\",\"Reference/Empty Note.md\",\"Reference/Fixture Search Target.md\",\"Reference/Frontmatter Only.md\",\"Reference/Target Note.md\"],\"pdfs\":[]}"
+    },
+    "/tree?path=Tasks": {
+      "status": 200,
+      "body": "{\"folders\":[],\"files\":[\"Tasks/Basic Tasks.md\",\"Tasks/CRLF Tasks.md\"],\"pdfs\":[]}"
+    },
+    "/tree?path=Nowhere": {
+      "status": 404,
+      "body": "{\"error\":\"directory not found\"}"
+    },
+    "/tree?path=..%2Fx": {
+      "status": 400,
+      "body": "{\"error\":\"invalid path\"}"
+    },
+    "/paths?": {
+      "status": 200,
+      "body": "{\"folders\":[\"Attachments\",\"Diary\",\"Projects\",\"Projects/Alpha\",\"Projects/Beta\",\"Projects/Beta/Deep\",\"Projects/Beta/Deep/Deeper\",\"Reference\",\"Tasks\"],\"files\":[\"__HOME.md\",\"Admonitions.md\",\"Diary/2026-01-01.md\",\"Diary/2026-01-02.md\",\"Home.md\",\"Links.md\",\"Projects/Alpha/Alpha Plan.md\",\"Projects/Alpha/Meeting Notes.md\",\"Projects/Beta/Beta Overview.md\",\"Projects/Beta/Deep/Deeper/Deep Note.md\",\"Raw HTML.md\",\"Reference/Aliased Note.md\",\"Reference/Edge Cases.md\",\"Reference/Empty Note.md\",\"Reference/Fixture Search Target.md\",\"Reference/Frontmatter Only.md\",\"Reference/Target Note.md\",\"Tables.md\",\"Tasks/Basic Tasks.md\",\"Tasks/CRLF Tasks.md\"],\"pdfs\":[\"Attachments/render-sample.pdf\"]}"
+    },
+    "/search?": {
+      "status": 200,
+      "body": "{\"results\":[]}"
+    },
+    "/search?q=": {
+      "status": 200,
+      "body": "{\"results\":[]}"
+    },
+    "/search?q=a": {
+      "status": 200,
+      "body": "{\"results\":[]}"
+    },
+    "/search?q=home": {
+      "status": 200,
+      "body": "{\"results\":[\"Home.md\",\"__HOME.md\"]}"
+    },
+    "/search?q=md": {
+      "status": 200,
+      "body": "{\"results\":[\"Home.md\",\"Links.md\",\"Tables.md\",\"__HOME.md\",\"Raw HTML.md\",\"Admonitions.md\",\"Diary/2026-01-01.md\",\"Diary/2026-01-02.md\",\"Tasks/CRLF Tasks.md\",\"Tasks/Basic Tasks.md\",\"Reference/Edge Cases.md\",\"Reference/Empty Note.md\",\"Reference/Target Note.md\",\"Reference/Aliased Note.md\",\"Projects/Alpha/Alpha Plan.md\",\"Reference/Frontmatter Only.md\",\"Projects/Beta/Beta Overview.md\",\"Projects/Alpha/Meeting Notes.md\",\"Reference/Fixture Search Target.md\",\"Projects/Beta/Deep/Deeper/Deep Note.md\"]}"
+    },
+    "/search?q=Projects%2F": {
+      "status": 200,
+      "body": "{\"results\":[\"Projects/Alpha/Alpha Plan.md\",\"Projects/Beta/Beta Overview.md\",\"Projects/Alpha/Meeting Notes.md\",\"Projects/Beta/Deep/Deeper/Deep Note.md\"]}"
+    },
+    "/search?q=plan": {
+      "status": 200,
+      "body": "{\"results\":[\"Projects/Alpha/Alpha Plan.md\"]}"
+    },
+    "/search?q=deep+note": {
+      "status": 200,
+      "body": "{\"results\":[\"Projects/Beta/Deep/Deeper/Deep Note.md\"]}"
+    },
+    "/search?q=zzz": {
+      "status": 200,
+      "body": "{\"results\":[]}"
+    },
+    "/recent?": {
+      "status": 200,
+      "body": "{\"results\":[{\"path\":\"__HOME.md\",\"mtimeMs\":1767227100000},{\"path\":\"Tasks/CRLF Tasks.md\",\"mtimeMs\":1767227040000},{\"path\":\"Tasks/Basic Tasks.md\",\"mtimeMs\":1767226980000},{\"path\":\"Tables.md\",\"mtimeMs\":1767226920000},{\"path\":\"Reference/Target Note.md\",\"mtimeMs\":1767226860000},{\"path\":\"Reference/Fixture Search Target.md\",\"mtimeMs\":1767226740000},{\"path\":\"Reference/Edge Cases.md\",\"mtimeMs\":1767226620000},{\"path\":\"Reference/Aliased Note.md\",\"mtimeMs\":1767226560000},{\"path\":\"Raw HTML.md\",\"mtimeMs\":1767226500000},{\"path\":\"Projects/Beta/Deep/Deeper/Deep Note.md\",\"mtimeMs\":1767226440000},{\"path\":\"Projects/Beta/Beta Overview.md\",\"mtimeMs\":1767226380000},{\"path\":\"Projects/Alpha/Meeting Notes.md\",\"mtimeMs\":1767226320000},{\"path\":\"Projects/Alpha/Alpha Plan.md\",\"mtimeMs\":1767226260000},{\"path\":\"Links.md\",\"mtimeMs\":1767226200000},{\"path\":\"Home.md\",\"mtimeMs\":1767226140000}],\"nextCursor\":\"1767226140000|Home.md\"}"
+    },
+    "/recent?cursor=not-a-cursor": {
+      "status": 400,
+      "body": "{\"error\":\"invalid cursor\"}"
+    },
+    "/resolve?link=Admonitions": {
+      "status": 200,
+      "body": "{\"path\":\"Admonitions.md\"}"
+    },
+    "/resolve?link=2026-01-01": {
+      "status": 200,
+      "body": "{\"path\":\"Diary/2026-01-01.md\"}"
+    },
+    "/resolve?link=Diary%2F2026-01-01": {
+      "status": 200,
+      "body": "{\"path\":\"Diary/2026-01-01.md\"}"
+    },
+    "/resolve?link=2026-01-02": {
+      "status": 200,
+      "body": "{\"path\":\"Diary/2026-01-02.md\"}"
+    },
+    "/resolve?link=Diary%2F2026-01-02": {
+      "status": 200,
+      "body": "{\"path\":\"Diary/2026-01-02.md\"}"
+    },
+    "/resolve?link=Home": {
+      "status": 200,
+      "body": "{\"path\":\"Home.md\"}"
+    },
+    "/resolve?link=Links": {
+      "status": 200,
+      "body": "{\"path\":\"Links.md\"}"
+    },
+    "/resolve?link=Alpha+Plan": {
+      "status": 200,
+      "body": "{\"path\":\"Projects/Alpha/Alpha Plan.md\"}"
+    },
+    "/resolve?link=Projects%2FAlpha%2FAlpha+Plan": {
+      "status": 200,
+      "body": "{\"path\":\"Projects/Alpha/Alpha Plan.md\"}"
+    },
+    "/resolve?link=Meeting+Notes": {
+      "status": 200,
+      "body": "{\"path\":\"Projects/Alpha/Meeting Notes.md\"}"
+    },
+    "/resolve?link=Projects%2FAlpha%2FMeeting+Notes": {
+      "status": 200,
+      "body": "{\"path\":\"Projects/Alpha/Meeting Notes.md\"}"
+    },
+    "/resolve?link=Beta+Overview": {
+      "status": 200,
+      "body": "{\"path\":\"Projects/Beta/Beta Overview.md\"}"
+    },
+    "/resolve?link=Projects%2FBeta%2FBeta+Overview": {
+      "status": 200,
+      "body": "{\"path\":\"Projects/Beta/Beta Overview.md\"}"
+    },
+    "/resolve?link=Deep+Note": {
+      "status": 200,
+      "body": "{\"path\":\"Projects/Beta/Deep/Deeper/Deep Note.md\"}"
+    },
+    "/resolve?link=Projects%2FBeta%2FDeep%2FDeeper%2FDeep+Note": {
+      "status": 200,
+      "body": "{\"path\":\"Projects/Beta/Deep/Deeper/Deep Note.md\"}"
+    },
+    "/resolve?link=Raw+HTML": {
+      "status": 200,
+      "body": "{\"path\":\"Raw HTML.md\"}"
+    },
+    "/resolve?link=Aliased+Note": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Aliased Note.md\"}"
+    },
+    "/resolve?link=Reference%2FAliased+Note": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Aliased Note.md\"}"
+    },
+    "/resolve?link=Edge+Cases": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Edge Cases.md\"}"
+    },
+    "/resolve?link=Reference%2FEdge+Cases": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Edge Cases.md\"}"
+    },
+    "/resolve?link=Empty+Note": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Empty Note.md\"}"
+    },
+    "/resolve?link=Reference%2FEmpty+Note": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Empty Note.md\"}"
+    },
+    "/resolve?link=Fixture+Search+Target": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Fixture Search Target.md\"}"
+    },
+    "/resolve?link=Reference%2FFixture+Search+Target": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Fixture Search Target.md\"}"
+    },
+    "/resolve?link=Frontmatter+Only": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Frontmatter Only.md\"}"
+    },
+    "/resolve?link=Reference%2FFrontmatter+Only": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Frontmatter Only.md\"}"
+    },
+    "/resolve?link=Target+Note": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Target Note.md\"}"
+    },
+    "/resolve?link=Reference%2FTarget+Note": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Target Note.md\"}"
+    },
+    "/resolve?link=Tables": {
+      "status": 200,
+      "body": "{\"path\":\"Tables.md\"}"
+    },
+    "/resolve?link=Basic+Tasks": {
+      "status": 200,
+      "body": "{\"path\":\"Tasks/Basic Tasks.md\"}"
+    },
+    "/resolve?link=Tasks%2FBasic+Tasks": {
+      "status": 200,
+      "body": "{\"path\":\"Tasks/Basic Tasks.md\"}"
+    },
+    "/resolve?link=CRLF+Tasks": {
+      "status": 200,
+      "body": "{\"path\":\"Tasks/CRLF Tasks.md\"}"
+    },
+    "/resolve?link=Tasks%2FCRLF+Tasks": {
+      "status": 200,
+      "body": "{\"path\":\"Tasks/CRLF Tasks.md\"}"
+    },
+    "/resolve?link=__HOME": {
+      "status": 200,
+      "body": "{\"path\":\"Home.md\"}"
+    },
+    "/resolve?link=Missing": {
+      "status": 200,
+      "body": "{\"path\":null}"
+    },
+    "/resolve?link=%23Heading": {
+      "status": 200,
+      "body": "{\"path\":null}"
+    },
+    "/resolve?link=Target+Note%23Section": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Target Note.md\"}"
+    },
+    "/resolve?link=Target+Note%7Cshown": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Target Note.md\"}"
+    },
+    "/resolve?link=projects%2Falpha%2Falpha+plan": {
+      "status": 200,
+      "body": "{\"path\":\"Projects/Alpha/Alpha Plan.md\"}"
+    },
+    "/resolve?link=Alpha%2FAlpha+Plan": {
+      "status": 200,
+      "body": "{\"path\":\"Projects/Alpha/Alpha Plan.md\"}"
+    },
+    "/resolve?link=Nowhere%2FHome": {
+      "status": 200,
+      "body": "{\"path\":\"Home.md\"}"
+    },
+    "/resolve?link=Target+Note&note=Home.md": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Target Note.md\"}"
+    },
+    "/resolve?link=Target+Note&note=..%2Fx.md": {
+      "status": 200,
+      "body": "{\"path\":\"Reference/Target Note.md\"}"
+    },
+    "/resolve-embed?link=anim.gif": {
+      "status": 200,
+      "body": "{\"path\":\"Attachments/anim.gif\",\"size\":325,\"mtimeMs\":1767225660000,\"width\":40,\"height\":24}"
+    },
+    "/resolve-embed?link=clip.mp4": {
+      "status": 200,
+      "body": "{\"path\":\"Attachments/clip.mp4\",\"size\":144,\"mtimeMs\":1767225720000}"
+    },
+    "/resolve-embed?link=image.png": {
+      "status": 200,
+      "body": "{\"path\":\"Attachments/image.png\",\"size\":115,\"mtimeMs\":1767225780000,\"width\":32,\"height\":32}"
+    },
+    "/resolve-embed?link=render-sample.pdf": {
+      "status": 200,
+      "body": "{\"path\":\"Attachments/render-sample.pdf\",\"size\":587,\"mtimeMs\":1767225840000}"
+    },
+    "/resolve-embed?link=render-sample.svg": {
+      "status": 200,
+      "body": "{\"path\":\"Attachments/render-sample.svg\",\"size\":261,\"mtimeMs\":1767225900000}"
+    },
+    "/resolve-embed?link=rotated.jpg": {
+      "status": 200,
+      "body": "{\"path\":\"Attachments/rotated.jpg\",\"size\":228,\"mtimeMs\":1767225960000,\"width\":32,\"height\":64}"
+    },
+    "/resolve-embed?link=image.png&from=Home.md": {
+      "status": 200,
+      "body": "{\"path\":\"Attachments/image.png\",\"size\":115,\"mtimeMs\":1767225780000,\"width\":32,\"height\":32}"
+    },
+    "/resolve-embed?link=Missing.png": {
+      "status": 200,
+      "body": "{\"path\":null}"
+    }
+  },
+  "recentPages": [
+    {
+      "status": 200,
+      "body": "{\"results\":[{\"path\":\"__HOME.md\",\"mtimeMs\":1767227100000},{\"path\":\"Tasks/CRLF Tasks.md\",\"mtimeMs\":1767227040000},{\"path\":\"Tasks/Basic Tasks.md\",\"mtimeMs\":1767226980000},{\"path\":\"Tables.md\",\"mtimeMs\":1767226920000},{\"path\":\"Reference/Target Note.md\",\"mtimeMs\":1767226860000},{\"path\":\"Reference/Fixture Search Target.md\",\"mtimeMs\":1767226740000},{\"path\":\"Reference/Edge Cases.md\",\"mtimeMs\":1767226620000},{\"path\":\"Reference/Aliased Note.md\",\"mtimeMs\":1767226560000},{\"path\":\"Raw HTML.md\",\"mtimeMs\":1767226500000},{\"path\":\"Projects/Beta/Deep/Deeper/Deep Note.md\",\"mtimeMs\":1767226440000},{\"path\":\"Projects/Beta/Beta Overview.md\",\"mtimeMs\":1767226380000},{\"path\":\"Projects/Alpha/Meeting Notes.md\",\"mtimeMs\":1767226320000},{\"path\":\"Projects/Alpha/Alpha Plan.md\",\"mtimeMs\":1767226260000},{\"path\":\"Links.md\",\"mtimeMs\":1767226200000},{\"path\":\"Home.md\",\"mtimeMs\":1767226140000}],\"nextCursor\":\"1767226140000|Home.md\"}"
+    },
+    {
+      "status": 200,
+      "body": "{\"results\":[{\"path\":\"Diary/2026-01-02.md\",\"mtimeMs\":1767226080000},{\"path\":\"Diary/2026-01-01.md\",\"mtimeMs\":1767226020000},{\"path\":\"Admonitions.md\",\"mtimeMs\":1767225600000}],\"nextCursor\":null}"
+    }
+  ]
+}

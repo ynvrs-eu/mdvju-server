@@ -1,32 +1,42 @@
 import * as fs from "fs";
 import * as path from "path";
 import { normalizeVaultPath } from "../shared/vault-path-rules";
+import { splitSourcePath } from "../shared/source-paths";
+import { folderType, type SourceDescription } from "./source-types";
 import { createVaultIndex, type IndexedNote, type IndexSnapshot, type VaultIndex } from "./vault-index";
 
 /**
- * A note source: a local folder of files the server serves. The default
- * source is VAULT_ROOT, at the API's root, exactly as before there were
- * sources. Every other source shows up as a top-level folder named after
- * it, so its files' API paths are "<name>/<path inside the source>".
+ * The sources a server serves: every folder of notes, the vault from
+ * VAULT_ROOT included, is a source with a stable id, a display name and a
+ * type (source-types.ts).
  *
- * Plain data on purpose: the path rules, the index, reads, writes and
- * /tree all work on "a folder of files" already. A later source type (a
- * git clone, #55) fits by producing such a folder.
+ * With one source the API's paths are the source's own, as before there
+ * were sources. With two or more, the top level is the list of sources and
+ * every API path is "<id>/<path in the source>". Nothing else is mixed in
+ * at the top, so a source's id never clashes with a folder of the vault.
  */
 export interface Source {
-  /** "" for the default source; otherwise its top-level folder name. */
+  /** Set when the source is created, never changed: the path prefix, and the source in links and stored state. */
+  id: string;
+  /** What the app shows; may change at any time. */
   name: string;
+  type: string;
   /** A local folder holding the source's files. */
   root: string;
+  /** Ticks refused with 403. */
+  readOnly: boolean;
+  /** The source from VAULT_ROOT: where state2.json lives, and where unprefixed (legacy) paths and links belong. */
+  primary: boolean;
+  describe(): SourceDescription;
 }
 
 /**
- * The folder sources: every immediate subdirectory of `sourcesDir` (a
- * directory, or a symlink to one) is a source named after it. Read once,
- * at startup. Unset, missing or empty: none. A name starting with "." is
- * skipped with a warning, since the dot rule would refuse every path in it.
+ * The folders under `sourcesDir`: every immediate subdirectory (a
+ * directory, or a symlink to one), sorted by name. Read once, at startup.
+ * Unset, missing or empty: none. A name starting with "." is skipped with
+ * a warning, since the dot rule would refuse every path in it.
  */
-export function folderSources(sourcesDir: string | undefined, warn: (message: string) => void = console.warn): Source[] {
+export function sourcesDirFolders(sourcesDir: string | undefined, warn: (message: string) => void = console.warn): { folder: string; root: string }[] {
   if (!sourcesDir) return [];
   let entries: fs.Dirent[];
   try {
@@ -34,7 +44,7 @@ export function folderSources(sourcesDir: string | undefined, warn: (message: st
   } catch {
     return [];
   }
-  const sources: Source[] = [];
+  const folders: { folder: string; root: string }[] = [];
   for (const entry of entries) {
     const root = path.join(sourcesDir, entry.name);
     const isDir = entry.isDirectory() || (entry.isSymbolicLink() && (statOrNull(root)?.isDirectory() ?? false));
@@ -43,54 +53,49 @@ export function folderSources(sourcesDir: string | undefined, warn: (message: st
       warn(`sources: skipped ${root}: a source's name may not start with "."`);
       continue;
     }
-    sources.push({ name: entry.name, root });
+    folders.push({ folder: entry.name, root });
   }
-  return sources.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return folders.sort((a, b) => (a.folder < b.folder ? -1 : a.folder > b.folder ? 1 : 0));
 }
 
 const SOURCE_NAME_MAX = 60;
 
 /**
- * Why a source name can't be used, or null if it can: the name is the
- * top-level folder the app shows, so it must be one path segment the path
- * rules accept (no "/", "\\", leading "."), not empty, at most 60
- * characters, without control or format characters (the device-name rules).
+ * Why a source id or name can't be used, or null if it can. An id is a
+ * path segment, so the path rules must accept it (no "/", "\\", leading
+ * "."); a name follows the same rules, so it can always become an id. Not
+ * empty, at most 60 characters, no control or format characters (the
+ * device-name rules).
  */
-export function sourceNameProblem(name: string): string | null {
-  if (name.trim() === "") return "a source needs a name";
-  if (name !== name.trim()) return "a source's name may not start or end with a space";
-  if (/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(name)) return "a source's name may not contain control characters";
-  if (/[/\\]/.test(name)) return 'a source\'s name may not contain "/" or "\\"';
-  if (name.startsWith(".")) return 'a source\'s name may not start with "."';
-  if (Array.from(name).length > SOURCE_NAME_MAX) return `a source's name may be at most ${SOURCE_NAME_MAX} characters`;
+export function sourceNameProblem(name: string, what: "name" | "id" = "name"): string | null {
+  if (name.trim() === "") return `a source needs ${what === "id" ? "an id" : "a name"}`;
+  if (name !== name.trim()) return `a source's ${what} may not start or end with a space`;
+  if (/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(name)) return `a source's ${what} may not contain control characters`;
+  if (/[/\\]/.test(name)) return `a source's ${what} may not contain "/" or "\\"`;
+  if (name.startsWith(".")) return `a source's ${what} may not start with "."`;
+  if (Array.from(name).length > SOURCE_NAME_MAX) return `a source's ${what} may be at most ${SOURCE_NAME_MAX} characters`;
   return null;
 }
 
 /**
- * The folder a "folder" source entry names: a subfolder of `sourcesDir`,
- * one level, which must stay inside `sourcesDir` once symlinks are
- * resolved. Returns its path, or why it can't be used.
+ * `bases` made unique, in order: the first of a name keeps it, a later one
+ * gets the lowest number from 2 on (`<base><sep><n>`) that is neither
+ * taken already nor one of `bases` itself, nor in `taken`. Ids number with
+ * "-" (no encoding needed in a URL), display names with " ".
  */
-export function folderSourceRoot(sourcesDir: string | undefined, folder: unknown): { root: string } | { problem: string } {
-  if (!sourcesDir) return { problem: "SOURCES_DIR is not set" };
-  if (typeof folder !== "string" || folder === "" || folder === "." || folder === ".." || /[/\\\0]/.test(folder)) {
-    return { problem: `not a folder name inside SOURCES_DIR: ${JSON.stringify(folder)}` };
-  }
-  const root = path.join(sourcesDir, folder);
-  let real: string;
-  let realDir: string;
-  try {
-    realDir = fs.realpathSync(sourcesDir);
-    real = fs.realpathSync(root);
-  } catch {
-    return { problem: `the folder ${root} doesn't exist` };
-  }
-  const rel = path.relative(realDir, real);
-  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return { problem: `the folder ${root} leads outside ${sourcesDir}` };
-  if (!statOrNull(real)?.isDirectory()) return { problem: `${root} is not a folder` };
-  // The resolved path, not the link: a link changed afterwards to point
-  // elsewhere isn't followed (it's checked again on the next save or start).
-  return { root: real };
+export function numbered(bases: readonly string[], sep: "-" | " ", taken: Iterable<string> = []): string[] {
+  const used = new Set(taken);
+  const reserved = new Set(bases);
+  return bases.map((base) => {
+    let name = base;
+    if (used.has(name)) {
+      let n = 2;
+      while (used.has(`${base}${sep}${n}`) || reserved.has(`${base}${sep}${n}`)) n++;
+      name = `${base}${sep}${n}`;
+    }
+    used.add(name);
+    return name;
+  });
 }
 
 function statOrNull(p: string): fs.Stats | null {
@@ -101,41 +106,78 @@ function statOrNull(p: string): fs.Stats | null {
   }
 }
 
-export interface Sources {
-  /** The default source first, then the extra sources. */
-  all: Source[];
-  /** The extra sources' names, which the default source's own top-level entries of the same name are hidden behind (shadowing). */
-  names: ReadonlySet<string>;
-  /** Which source an API path is in, and the path inside it. Null if the path rules refuse it. */
-  locate(apiPath: string): { source: Source; rel: string } | null;
-  /** A source-relative path as the API names it: "<name>/<rel>", or rel itself for the default source. */
-  toPath(source: Source, rel: string): string;
-  /** Whether an API path of the default source is hidden behind an extra source of the same name. */
-  shadowed(defaultRel: string): boolean;
+/**
+ * A folder source: the vault (`primary`) or a subfolder of SOURCES_DIR
+ * named `folder`. For a plain folder served on its own (openVault over a
+ * path, tests); config.ts builds the configured ones.
+ */
+export function folderSource(id: string, root: string, options: { name?: string; primary?: boolean; folder?: string } = {}): Source {
+  const primary = options.primary ?? false;
+  const instance = folderType.open(id, { root, vault: primary, folder: options.folder ?? path.basename(root) });
+  return { id, name: options.name ?? id, type: folderType.type, root, readOnly: instance.readOnly, primary, describe: () => instance.describe() };
 }
 
-export function openSources(vaultRoot: string, extra: Source[] = []): Sources {
-  const main: Source = { name: "", root: vaultRoot };
-  const byName = new Map(extra.map((s) => [s.name, s]));
-  const firstSegment = (p: string) => p.split("/", 1)[0];
-  return {
-    all: [main, ...extra],
-    names: new Set(byName.keys()),
+/** A vault folder served on its own: one source, its id the folder's name. */
+export function vaultOnly(vaultRoot: string): Sources {
+  const base = path.basename(path.resolve(vaultRoot));
+  return openSources([folderSource(sourceNameProblem(base) === null ? base : "vault", vaultRoot, { primary: true })]);
+}
+
+export interface Sources {
+  /** In the configured order. */
+  all: Source[];
+  /** The source from VAULT_ROOT. */
+  primary: Source;
+  /** Two or more sources: every API path starts with "<id>/". */
+  prefixed: boolean;
+  byId(id: string): Source | undefined;
+  /**
+   * Which source an API path is in, and the path inside it. Null if the
+   * path rules refuse it, or (prefixed) it names no source. With one
+   * source the path is passed on as it is, as before there were sources.
+   */
+  locate(apiPath: string): { source: Source; rel: string } | null;
+  /** A source-relative path as the API names it now. */
+  toPath(source: Source, rel: string): string;
+  /** An API path as it is stored ("<id>/<rel>"), or null if locate refuses it. */
+  toStored(apiPath: string): string | null;
+  /** A stored path as the API names it now, or null if its source isn't served. */
+  fromStored(stored: string): string | null;
+}
+
+export function openSources(all: Source[]): Sources {
+  if (all.length === 0) throw new Error("no sources");
+  const primary = all.find((s) => s.primary) ?? all[0];
+  const byId = new Map(all.map((s) => [s.id, s]));
+  const prefixed = all.length > 1;
+  const sources: Sources = {
+    all,
+    primary,
+    prefixed,
+    byId: (id) => byId.get(id),
     locate(apiPath) {
       const normalized = normalizeVaultPath(apiPath);
       if (normalized === null) return null;
-      const source = byName.get(firstSegment(normalized));
-      if (source === undefined) return { source: main, rel: apiPath };
-      return { source, rel: normalized.slice(source.name.length + 1) };
+      if (!prefixed) return { source: all[0], rel: apiPath };
+      const { id, rel } = splitSourcePath(normalized);
+      const source = byId.get(id);
+      return source === undefined ? null : { source, rel };
     },
     toPath(source, rel) {
-      if (source.name === "") return rel;
-      return rel === "" ? source.name : `${source.name}/${rel}`;
+      if (!prefixed) return rel;
+      return rel === "" ? source.id : `${source.id}/${rel}`;
     },
-    shadowed(defaultRel) {
-      return byName.size > 0 && byName.has(firstSegment(defaultRel));
+    toStored(apiPath) {
+      const located = sources.locate(apiPath);
+      return located === null ? null : `${located.source.id}/${located.rel}`;
+    },
+    fromStored(stored) {
+      const { id, rel } = splitSourcePath(stored);
+      const source = byId.get(id);
+      return source === undefined ? null : sources.toPath(source, rel);
     },
   };
+  return sources;
 }
 
 export interface SourcesIndex extends VaultIndex {
@@ -145,17 +187,13 @@ export interface SourcesIndex extends VaultIndex {
 
 /**
  * One vault index per source, and their union with API paths for
- * /search, /paths and /recent. The default source's shadowed entries are
- * left out of both. With no extra sources, get() and fresh() return the
- * default index's own snapshot, uncopied, as before there were sources.
- * The union is rebuilt only when a source's snapshot changed.
+ * /search, /paths and /recent. With one source, get() and fresh() return
+ * its index's own snapshot, uncopied, as before there were sources. The
+ * union is rebuilt only when a source's snapshot changed.
  */
 export function createSourcesIndex(sources: Sources, ttlMs?: number): SourcesIndex {
   const views = new Map<Source, VaultIndex>();
-  for (const source of sources.all) {
-    const index = createVaultIndex(source.root, ttlMs);
-    views.set(source, source.name === "" && sources.names.size > 0 ? memoised(index, (s) => withoutShadowed(s, sources)) : index);
-  }
+  for (const source of sources.all) views.set(source, createVaultIndex(source.root, ttlMs));
   const all = sources.all.map((s) => views.get(s)!);
   if (all.length === 1) return { ...all[0], of: () => all[0] };
 
@@ -173,29 +211,6 @@ export function createSourcesIndex(sources: Sources, ttlMs?: number): SourcesInd
   };
 }
 
-/** `index` with each snapshot passed through `map`, the result kept while the snapshot stays the same object. */
-function memoised(index: VaultIndex, map: (s: IndexSnapshot) => IndexSnapshot): VaultIndex {
-  let last: { from: IndexSnapshot; to: IndexSnapshot } | null = null;
-  const apply = (s: IndexSnapshot) => {
-    if (last?.from !== s) last = { from: s, to: map(s) };
-    return last.to;
-  };
-  return {
-    get: async () => apply(await index.get()),
-    fresh: async () => apply(await index.fresh()),
-  };
-}
-
-function withoutShadowed(s: IndexSnapshot, sources: Sources): IndexSnapshot {
-  const keep = (p: string) => !sources.shadowed(p);
-  return {
-    notes: s.notes.filter((n) => keep(n.path)),
-    files: s.files.filter(keep),
-    folders: s.folders.filter(keep),
-    displayable: new Set([...s.displayable].filter(keep)),
-  };
-}
-
 const byPath = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** The sources' snapshots (in `sources.all` order) as one, with API paths, sorted as an index sorts. */
@@ -207,7 +222,7 @@ function combine(sources: Sources, parts: IndexSnapshot[]): IndexSnapshot {
   sources.all.forEach((source, i) => {
     const s = parts[i];
     const at = (rel: string) => sources.toPath(source, rel);
-    if (source.name !== "") folders.push(source.name);
+    folders.push(source.id);
     for (const n of s.notes) notes.push({ ...n, path: at(n.path) });
     for (const f of s.files) files.push(at(f));
     for (const f of s.folders) folders.push(at(f));

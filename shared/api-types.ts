@@ -46,6 +46,45 @@ export interface SearchResponse {
 /** `GET /resolve`: the vault-relative path the link names, or null if none. (`GET /resolve-embed` answers a ResolveEmbedResponse.) */
 export interface ResolveResponse {
   path: string | null;
+  /**
+   * Only with `source=<id>` naming no source served here: false. The link
+   * was then resolved over every source, as one without `source` is, so
+   * the app can say why a miss missed. An added field: API_VERSION stays.
+   */
+  sourceMatched?: false;
+}
+
+/**
+ * `GET /sources`: the sources this server serves. An added route, so
+ * API_VERSION stays; a server without it (1.2 and older) answers 404, and
+ * is one source with unprefixed paths.
+ */
+export interface SourcesResponse {
+  /** In the configured order. Always at least one. */
+  sources: SourceInfo[];
+  /** sources.length > 1: every API path starts with "<id>/". */
+  prefixed: boolean;
+  /** The id of the source from VAULT_ROOT: where unprefixed (one-source or 1.2) paths and links belong. */
+  primary: string;
+}
+
+/** One source, for the app's top level and its info sheet. */
+export interface SourceInfo {
+  /** Never changes: the path prefix with two or more sources, and the source in links and stored state. */
+  id: string;
+  /** What the app shows. Unique among the sources. */
+  name: string;
+  /** The source type, e.g. "folder". */
+  type: string;
+  /** The type as shown, e.g. "Folder". */
+  typeLabel: string;
+  /** Ticks in it are refused with 403. */
+  readOnly: boolean;
+  /** Where it comes from, as the admin configured it, e.g. "Main vault folder". Never a container path. */
+  location: string;
+  noteCount: number;
+  /** The newest note's modification time, or null with no notes. */
+  lastChangeMs: number | null;
 }
 
 /** `POST /file/checkbox`'s body: `line` is 1-indexed in the raw note, `expectedLine` that line as the client has it. */
@@ -158,6 +197,8 @@ export interface DirectoryListing {
  */
 export interface ResolveEmbedResponse {
   path: string | null;
+  /** As ResolveResponse's. */
+  sourceMatched?: false;
   size?: number;
   mtimeMs?: number;
   width?: number;

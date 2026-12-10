@@ -5,7 +5,8 @@ import * as fs from "fs";
 import { pipeline } from "stream";
 import { cleanDeviceName, InvalidPairingCode, openRegistry, type DemoPairing, type Device, type DeviceRegistry } from "./devices";
 import type { IndexSnapshot, VaultIndex } from "./vault-index";
-import { createSourcesIndex, openSources, type Source } from "./sources";
+import { createSourcesIndex, openSources, vaultOnly, type Source, type Sources } from "./sources";
+import { SOURCE_TYPES } from "./source-types";
 import { expressTrustProxy, hasEntries } from "./config";
 import { createAttachmentInfo } from "./attachment-info";
 import {
@@ -23,6 +24,8 @@ import {
   type ResolveEmbedResponse,
   type ResolveResponse,
   type SearchResponse,
+  type SourceInfo,
+  type SourcesResponse,
   type StatusResponse,
 } from "../shared/api-types";
 import { buildPairLink } from "../shared/pair-link";
@@ -43,6 +46,7 @@ import {
   resolveFreshIfUnsure,
   resolveMarkdownEmbed,
   resolveWikilink,
+  wikilinkNamesExactly,
   wikilinkPathMatched,
 } from "../shared/wikilink";
 
@@ -73,8 +77,13 @@ export function deriveAttachmentKey(authToken: string): string {
 
 export interface AppConfig {
   vaultRoot: string;
-  /** The note sources served beside the vault, each as a top-level folder (src/sources.ts; SOURCES_DIR). None by default. */
-  extraSources?: Source[];
+  /**
+   * Every source served, in order, the VAULT_ROOT one (primary) among them
+   * (src/sources.ts; config.ts resolveConfig). Unset: the vault alone.
+   */
+  sources?: Source[];
+  /** Where the unscoped resolve logs an ambiguous link (tests: collected). */
+  log?: (line: string) => void;
   /**
    * The shared token. While it's set, it's accepted as a
    * Bearer token next to the device tokens, and its attachment key as
@@ -170,6 +179,7 @@ class Conflict extends Error {}
 const STATUS_FOR: Record<VaultErrorKind, number> = {
   "invalid-path": 400,
   "not-found": 404,
+  "read-only": 403,
   conflict: 409,
   "too-large": 413,
   io: 500,
@@ -210,9 +220,17 @@ function lookUp(index: VaultIndex, find: (snapshot: IndexSnapshot) => string | n
   return resolveFreshIfUnsure(find, matched, () => index.get(), () => index.fresh().catch(() => null));
 }
 
+/** A lookup scoped to one source: its index, the note's path in it, and how its paths are named in the API. */
+interface Where {
+  index: VaultIndex;
+  note: string | undefined;
+  toPath: (rel: string) => string;
+}
+
 export function createApp(config: AppConfig) {
   const app = express();
-  const sources = openSources(config.vaultRoot, config.extraSources);
+  const sources = config.sources === undefined ? vaultOnly(config.vaultRoot) : openSources(config.sources);
+  const log = config.log ?? console.log;
   const vault = openVault(sources);
   const index = createSourcesIndex(sources, config.indexTtlMs);
   const attachments = createAttachmentInfo(vault);
@@ -303,7 +321,7 @@ export function createApp(config: AppConfig) {
   // for a source that had entries when the server started: a source added
   // as a new, empty folder isn't a stale mount, and a 503 for it would have
   // the watchdog restart the server every few minutes for good.
-  const emptyIsStale = new Set(sources.all.filter((s) => s.name === "" || hasEntries(s.root)));
+  const emptyIsStale = new Set(sources.all.filter((s) => s.primary || hasEntries(s.root)));
   app.get("/health", asyncRoute(async (_req: Request, res: Response) => {
     const healthy = await Promise.all(
       sources.all.map((s) =>
@@ -543,33 +561,119 @@ export function createApp(config: AppConfig) {
     res.status(200).json(page);
   }));
 
+  // The sources, in order, for the app's top level and their info sheet.
+  // Counts come from each source's index snapshot. The admin page shows
+  // the same (app.locals.sourceInfos, runtime.ts).
+  const sourceInfos = (): Promise<SourceInfo[]> =>
+    Promise.all(
+      sources.all.map(async (s) => {
+        const { notes } = await index.of(s).get();
+        return {
+          id: s.id,
+          name: s.name,
+          type: s.type,
+          typeLabel: SOURCE_TYPES[s.type]?.label ?? s.type,
+          readOnly: s.readOnly,
+          location: s.describe().location,
+          noteCount: notes.length,
+          lastChangeMs: notes.reduce<number | null>((newest, n) => (newest === null || n.mtimeMs > newest ? n.mtimeMs : newest), null),
+        };
+      }),
+    );
+  app.locals.sourceInfos = sourceInfos;
+  app.get("/sources", asyncRoute(async (_req: Request, res: Response) => {
+    res.status(200).json({ sources: await sourceInfos(), prefixed: sources.prefixed, primary: sources.primary.id } satisfies SourcesResponse);
+  }));
+
   /**
-   * Where a link in the note `note` (an API path) is looked up: that
+   * Where a link is looked up. In the note `note` (an API path): that
    * note's own source, with source-relative paths, so a link never leaves
-   * its source (sources are separate, as Obsidian's vaults are). Without a
-   * note, or one the path rules refuse, every source with API paths: what
-   * an older app and an incoming link get, as before there were sources.
-   * With no extra sources the two are the same.
+   * its source (sources are separate, as Obsidian's vaults are). Else in
+   * the source `source` names (an incoming link that says which source it
+   * is for). Else, or for a note the path rules refuse or a source not
+   * served here, unscoped (`where: null`, `unscoped`).
    */
-  function scope(note: string | undefined): { index: VaultIndex; note: string | undefined; toPath: (rel: string) => string } {
+  function scope(note: string | undefined, sourceId: string | undefined): { where: Where | null; sourceMatched?: false } {
     const located = note === undefined ? null : sources.locate(note);
-    if (located === null) return { index, note, toPath: (p) => p };
-    return { index: index.of(located.source), note: located.rel, toPath: (p) => sources.toPath(located.source, p) };
+    if (located !== null) return { where: { index: index.of(located.source), note: located.rel, toPath: (p) => sources.toPath(located.source, p) } };
+    if (sourceId === undefined) return { where: null };
+    const source = sources.byId(sourceId);
+    // An unknown source is a hint, not a refusal: a link shared from
+    // another device names that device's source.
+    if (source === undefined) return { where: null, sourceMatched: false };
+    return { where: { index: index.of(source), note: undefined, toPath: (p) => sources.toPath(source, p) } };
+  }
+
+  /**
+   * A link with no source to look in (an older app, an incoming link, a
+   * link made before sources existed). One source: that source, as before
+   * there were sources. Two or more, in this order:
+   *
+   * 1. A link whose first segment is a source id is tried both ways: the
+   *    whole link as a note of the primary source (a link made while that
+   *    was a folder of the vault) and the rest in that source (a link from
+   *    when it was a 1.2 source). One exact hit wins; two go to the
+   *    primary, since links mostly predate sources, and are logged.
+   * 2. Otherwise, or with neither exact: each source, the primary first,
+   *    then in order; the first answer that names the link exactly.
+   * 3. With none exact, the first answer at all.
+   */
+  async function unscoped(link: string, lookup: (l: string) => { find: (s: IndexSnapshot) => string | null; matched: (p: string) => boolean; exact: (p: string) => boolean }): Promise<string | null> {
+    if (!sources.prefixed) {
+      const { find, matched } = lookup(link);
+      return lookUp(index, find, matched);
+    }
+    const inSource = async (source: Source, l: string): Promise<{ source: Source; path: string } | null> => {
+      const { find, matched } = lookup(l);
+      const found = await lookUp(index.of(source), find, matched);
+      return found === null ? null : { source, path: found };
+    };
+    const { exact } = lookup(link);
+    const at = (hit: { source: Source; path: string }) => sources.toPath(hit.source, hit.path);
+
+    const target = link.trimStart();
+    const first = target.split("/", 1)[0];
+    const named = target.includes("/") ? sources.byId(first) : undefined;
+    if (named !== undefined) {
+      const [whole, rest] = await Promise.all([inSource(sources.primary, link), inSource(named, target.slice(first.length + 1))]);
+      // Exact as the link names it: the source's note as its 1.2 path, "<id>/<path>".
+      const a = whole !== null && exact(whole.path) ? whole : null;
+      const b = rest !== null && exact(`${named.id}/${rest.path}`) ? rest : null;
+      if (a !== null && b !== null && at(a) !== at(b)) log(`resolve: "${link}" names a note in "${sources.primary.id}" and one in "${named.id}"; the one in "${sources.primary.id}" is used`);
+      const hit = a ?? b;
+      if (hit !== null) return at(hit);
+    }
+
+    let fallback: { source: Source; path: string } | null = null;
+    for (const source of [sources.primary, ...sources.all.filter((s) => s !== sources.primary)]) {
+      const hit = await inSource(source, link);
+      if (hit === null) continue;
+      if (exact(hit.path)) return at(hit);
+      fallback ??= hit;
+    }
+    return fallback === null ? null : at(fallback);
   }
 
   const optionalString = (value: unknown, what: string) => (value === undefined ? undefined : requiredString(value, what));
 
   // `note`, optional: the path of the note the link is in, which scopes the
-  // lookup to that note's source (scope).
+  // lookup to that note's source. `source`, optional: the id of the source
+  // an incoming link is for (scope).
   app.get(
     "/resolve",
     asyncRoute(async (req: Request, res: Response) => {
       const link = requiredString(req.query.link, "query param: link");
-      const where = scope(optionalString(req.query.note, "query param: note"));
+      const { where, sourceMatched } = scope(optionalString(req.query.note, "query param: note"), optionalString(req.query.source, "query param: source"));
       // A miss, or a path link answered by another note of the same name, is
       // checked again on a fresh index (lookUp): the note may be new.
-      const resolved = await lookUp(where.index, (s) => resolveWikilink(link, s), (p) => wikilinkPathMatched(link, p));
-      res.status(200).json({ path: resolved === null ? null : where.toPath(resolved) } satisfies ResolveResponse);
+      const lookup = (l: string) => ({ find: (s: IndexSnapshot) => resolveWikilink(l, s), matched: (p: string) => wikilinkPathMatched(l, p), exact: (p: string) => wikilinkNamesExactly(l, p) });
+      let resolved: string | null;
+      if (where === null) resolved = await unscoped(link, lookup);
+      else {
+        const found = await lookUp(where.index, lookup(link).find, lookup(link).matched);
+        resolved = found === null ? null : where.toPath(found);
+      }
+      res.status(200).json({ path: resolved, ...(sourceMatched === false ? { sourceMatched } : {}) } satisfies ResolveResponse);
     }),
   );
 
@@ -584,21 +688,31 @@ export function createApp(config: AppConfig) {
       const link = requiredString(req.query.link, "query param: link");
       // With `from` (the note's path), `link` is a Markdown image's target,
       // resolved relative to that note, in that note's source. Otherwise
-      // it's an ![[embed]], scoped by the optional `note` (scope).
+      // it's an ![[embed]], scoped by the optional `note` or `source` (scope).
       const fromParam = optionalString(req.query.from, "query param: from");
       const markdown = fromParam !== undefined;
-      const where = scope(markdown ? fromParam : optionalString(req.query.note, "query param: note"));
-      const from = where.note ?? "";
-      const find = (s: IndexSnapshot) => (markdown ? resolveMarkdownEmbed(link, from, s) : resolveEmbed(link, s));
+      const noteParam = markdown ? fromParam : optionalString(req.query.note, "query param: note");
+      const { where, sourceMatched } = scope(noteParam, optionalString(req.query.source, "query param: source"));
+      // A note the path rules refuse is still the `from` an unscoped lookup gets, as before there were sources.
+      const from = where === null ? (noteParam ?? "") : (where.note ?? "");
       // A miss, or a path answered by another file of the same name, is
       // checked again on a fresh index (lookUp): the file may be new.
-      const matched = (p: string) => (markdown ? markdownEmbedPathMatched(link, from, p) : embedPathMatched(link, p));
-      const found = await lookUp(where.index, find, matched);
-      const resolved = found === null ? null : where.toPath(found);
-      const body: ResolveEmbedResponse = resolved === null ? { path: null } : { path: resolved, ...(await attachments.info(resolved)) };
+      const lookup = (l: string) => {
+        const matched = (p: string) => (markdown ? markdownEmbedPathMatched(l, from, p) : embedPathMatched(l, p));
+        return { find: (s: IndexSnapshot) => (markdown ? resolveMarkdownEmbed(l, from, s) : resolveEmbed(l, s)), matched, exact: matched };
+      };
+      let resolved: string | null;
+      if (where === null) resolved = await unscoped(link, lookup);
+      else {
+        const found = await lookUp(where.index, lookup(link).find, lookup(link).matched);
+        resolved = found === null ? null : where.toPath(found);
+      }
+      const extra = sourceMatched === false ? { sourceMatched } : {};
+      const body: ResolveEmbedResponse = resolved === null ? { path: null, ...extra } : { path: resolved, ...(await attachments.info(resolved)), ...extra };
       res.status(200).json(body);
     }),
   );
+
 
   // Serves an attachment's raw bytes (images, video, PDF embedded via
   // ![[file]]), unlike /file which always reads+returns as UTF-8 text --

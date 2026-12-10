@@ -2,8 +2,9 @@ import express from "express";
 import * as fs from "fs";
 import * as path from "path";
 import { parseDemoPairing, type DemoPairing } from "./devices";
-import type { SettingsFile, StoredSettings } from "./settings";
-import { folderSourceRoot, folderSources, sourceNameProblem, type Source } from "./sources";
+import type { SettingsFile, SourceEntry, StoredSettings } from "./settings";
+import { SOURCE_TYPES, SourceUnavailable, type FolderConfig, type SourceEnv, type SourceInstance } from "./source-types";
+import { numbered, sourceNameProblem, sourcesDirFolders, type Source } from "./sources";
 
 /**
  * The server's configuration, from the environment and the settings file
@@ -51,10 +52,17 @@ export interface ResolvedConfig {
   corsOrigin: string | undefined;
   authToken: string;
   demoPairing: DemoPairing | null;
-  extraSources: Source[];
-  /** Whether the sources come from the settings file's list (else: every subfolder of SOURCES_DIR). */
+  /** The sources served, in order, the VAULT_ROOT source among them (primary). */
+  sources: Source[];
+  /**
+   * The source list as the admin UI saves it: every entry with its id, the
+   * VAULT_ROOT entry included, and entries not served now (an unknown type,
+   * a missing folder) kept in their place.
+   */
+  sourceList: SourceEntry[];
+  /** Whether the sources come from the settings file's list (else: the vault and every subfolder of SOURCES_DIR). */
   sourcesListed: boolean;
-  /** What the log should say about the sources (shadowing, overlaps, skipped entries). */
+  /** What the log should say about the sources (overlaps, skipped entries). */
   warnings: string[];
   /** What the log should say besides the warnings. */
   notes: string[];
@@ -209,49 +217,21 @@ export function resolveConfig(env: Env, file: SettingsFile): ResolvedConfig {
   const sourcesDir = (env.SOURCES_DIR ?? "").trim() || undefined;
   const warnings: string[] = [...corsWarnings];
   const notes: string[] = [];
-  let extraSources: Source[];
   const sourcesListed = file.sources !== undefined;
-  if (file.sources === undefined) {
-    // Every folder under SOURCES_DIR is a note source beside the vault.
-    extraSources = folderSources(sourcesDir, (m) => warnings.push(m));
-    // A mount that appears after startup (a slow NFS share) is missed
-    // until the next restart or save: say so rather than nothing.
-    if (sourcesDir && extraSources.length === 0) notes.push(`sources: no sources found in ${sourcesDir}`);
-  } else {
-    extraSources = [];
-    const seen = new Set<string>();
-    for (const entry of file.sources) {
-      const problem = sourceNameProblem(entry.name);
-      if (problem !== null) throw new ConfigError(`sources: "${entry.name}": ${problem}`);
-      if (seen.has(entry.name)) throw new ConfigError(`sources: the name "${entry.name}" is used twice`);
-      seen.add(entry.name);
-      if (entry.type !== "folder") {
-        warnings.push(`sources: skipped "${entry.name}": this server doesn't know the source type "${entry.type}"`);
-        continue;
-      }
-      const found = folderSourceRoot(sourcesDir, entry.folder);
-      // A folder that isn't there (yet) is skipped, not fatal: a server
-      // that exits here would crash-loop on a slow mount.
-      if ("problem" in found) {
-        warnings.push(`sources: skipped "${entry.name}": ${found.problem}`);
-        continue;
-      }
-      extraSources.push({ name: entry.name, root: found.root });
-    }
-  }
+  const { sources, sourceList } = resolveSources(env, file, { vaultRoot, sourcesDir }, warnings, notes);
 
   if (sourcesDir && isWithin(sourcesDir, vaultRoot)) {
     warnings.push(`sources: SOURCES_DIR ${sourcesDir} is inside the vault ${vaultRoot}: its notes are indexed twice`);
   }
-  if (extraSources.length > 0) {
-    notes.push(`sources: default=${vaultRoot}, ${extraSources.map((s) => `${s.name}=${s.root}`).join(", ")}`);
-    for (const s of extraSources) {
-      if (fs.existsSync(path.join(vaultRoot, s.name))) warnings.push(`sources: the vault's own top-level "${s.name}" is hidden behind the source ${s.root}`);
-      if (isWithin(s.root, vaultRoot) || isWithin(vaultRoot, s.root)) {
-        warnings.push(`sources: the source ${s.root} and the vault ${vaultRoot} overlap: notes in both are indexed twice`);
-      }
-      if (!hasEntries(s.root)) warnings.push(`sources: the source ${s.root} is empty: the health check ignores it being empty until the server restarts with entries in it`);
+  // Every start says which id is which: an env-only install derives ids
+  // from folder names and order, so a renumbering shows up here.
+  notes.push(`sources: ${sources.map((s) => `${s.id}=${s.root}${s.primary ? " (main)" : ""}`).join(", ")}`);
+  for (const s of sources) {
+    if (s.primary) continue;
+    if (isWithin(s.root, vaultRoot) || isWithin(vaultRoot, s.root)) {
+      warnings.push(`sources: the source ${s.root} and the vault ${vaultRoot} overlap: notes in both are indexed twice`);
     }
+    if (!hasEntries(s.root)) warnings.push(`sources: the source ${s.root} is empty: the health check ignores it being empty until the server restarts with entries in it`);
   }
 
   return {
@@ -267,9 +247,124 @@ export function resolveConfig(env: Env, file: SettingsFile): ResolvedConfig {
     corsOrigin,
     authToken: values.AUTH_TOKEN,
     demoPairing,
-    extraSources,
+    sources,
+    sourceList,
     sourcesListed,
     warnings,
     notes,
   };
+}
+
+/**
+ * The VAULT_ROOT source's name, and its id when it is first created:
+ * VAULT_NAME, else the folder's own name. In Docker the folder is /vault,
+ * so "vault". A folder name the rules refuse (".notes") gives "vault".
+ */
+function vaultName(env: Env, vaultRoot: string): string {
+  const set = (env.VAULT_NAME ?? "").trim();
+  if (set !== "") {
+    const problem = sourceNameProblem(set);
+    if (problem !== null) throw new ConfigError(`VAULT_NAME: ${problem}`);
+    return set;
+  }
+  const base = path.basename(path.resolve(vaultRoot));
+  return sourceNameProblem(base) === null ? base : "vault";
+}
+
+/**
+ * The sources, from the settings file's list when it has one, else the
+ * vault and every subfolder of SOURCES_DIR (sorted by name). Without a
+ * list, ids and names derive from the folder names, numbered in order
+ * ("vault", "vault-2"; names "vault", "vault 2"), on every start. A saved
+ * list has its ids written out, so they stay as they are; an entry saved
+ * without one gets its id derived from its name. The VAULT_ROOT source is
+ * always served: a list without it gets it first.
+ */
+function resolveSources(env: Env, file: SettingsFile, sourceEnv: SourceEnv, warnings: string[], notes: string[]): { sources: Source[]; sourceList: SourceEntry[] } {
+  const mainName = vaultName(env, sourceEnv.vaultRoot);
+  let list: SourceEntry[];
+  // Without a list, the folders as found, unchecked, as in 1.2: a link to a
+  // folder outside SOURCES_DIR (a host install) keeps working.
+  const found = new Map<SourceEntry, FolderConfig>();
+  if (file.sources === undefined) {
+    const folders = sourcesDirFolders(sourceEnv.sourcesDir, (m) => warnings.push(m));
+    // A mount that appears after startup (a slow NFS share) is missed
+    // until the next restart or save: say so rather than nothing.
+    if (sourceEnv.sourcesDir && folders.length === 0) notes.push(`sources: no sources found in ${sourceEnv.sourcesDir}`);
+    const bases = [mainName, ...folders.map((f) => f.folder)];
+    const ids = numbered(bases, "-");
+    const names = numbered(bases, " ");
+    list = [
+      { id: ids[0], name: names[0], type: "folder", vault: true },
+      ...folders.map((f, i) => {
+        const entry: SourceEntry = { id: ids[i + 1], name: names[i + 1], type: "folder", folder: f.folder };
+        found.set(entry, { root: f.root, vault: false, folder: f.folder });
+        return entry;
+      }),
+    ];
+  } else {
+    for (const entry of file.sources) {
+      if (entry.id !== undefined) {
+        const problem = sourceNameProblem(entry.id, "id");
+        if (problem !== null) throw new ConfigError(`sources: "${entry.id}": ${problem}`);
+      }
+      if (entry.name !== undefined) {
+        const problem = sourceNameProblem(entry.name);
+        if (problem !== null) throw new ConfigError(`sources: "${entry.name}": ${problem}`);
+      }
+    }
+    const explicit = file.sources.filter((e) => e.id !== undefined).map((e) => e.id!);
+    const dup = explicit.find((id, i) => explicit.indexOf(id) !== i);
+    if (dup !== undefined) throw new ConfigError(`sources: the id "${dup}" is used twice`);
+    if (file.sources.filter((e) => e.vault === true).length > 1) throw new ConfigError('sources: only one source can be the vault ("vault": true)');
+    // Entries saved without an id (before ids existed) get one from their name, once.
+    const missing = file.sources.filter((e) => e.id === undefined);
+    const derived = numbered(missing.map((e) => e.name ?? (typeof e.folder === "string" ? e.folder : e.type)), "-", explicit);
+    list = file.sources.map((e) => (e.id === undefined ? { ...e, id: derived[missing.indexOf(e)] } : e));
+    for (const e of list) {
+      const problem = sourceNameProblem(e.id!, "id");
+      if (problem !== null) throw new ConfigError(`sources: "${e.id}": ${problem}`);
+    }
+    if (!list.some((e) => e.vault === true && e.type === "folder")) {
+      // Compose says to serve VAULT_ROOT, and the environment wins.
+      const id = numbered([mainName], "-", list.map((e) => e.id!))[0];
+      list = [{ id, name: mainName, type: "folder", vault: true }, ...list];
+    }
+  }
+
+  const served: { id: string; name: string; type: string; instance: SourceInstance; primary: boolean }[] = [];
+  for (const entry of list) {
+    const id = entry.id!;
+    const type = SOURCE_TYPES[entry.type];
+    if (type === undefined) {
+      warnings.push(`sources: skipped "${id}": this server doesn't know the source type "${entry.type}"`);
+      continue;
+    }
+    let config: unknown;
+    try {
+      config = found.get(entry) ?? type.parseConfig(entry, sourceEnv);
+    } catch (err) {
+      if (err instanceof ConfigError) throw new ConfigError(`sources: "${id}": ${err.message}`);
+      // A folder that isn't there (yet) is skipped, not fatal: a server
+      // that exits here would crash-loop on a slow mount.
+      if (err instanceof SourceUnavailable) {
+        warnings.push(`sources: skipped "${id}": ${err.message}`);
+        continue;
+      }
+      throw err;
+    }
+    served.push({ id, name: entry.name ?? id, type: entry.type, instance: type.open(id, config), primary: entry.vault === true });
+  }
+  // Shown names are unique: a later one of the same name gets a number.
+  const names = numbered(served.map((s) => s.name), " ");
+  const sources: Source[] = served.map((s, i) => ({
+    id: s.id,
+    name: names[i],
+    type: s.type,
+    root: s.instance.root,
+    readOnly: s.instance.readOnly,
+    primary: s.primary,
+    describe: () => s.instance.describe(),
+  }));
+  return { sources, sourceList: list };
 }

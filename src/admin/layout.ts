@@ -70,6 +70,8 @@ button { font: inherit; padding: .4rem .9rem; border-radius: 6px; border: 1px so
 button.secondary { background: transparent; color: var(--accent); }
 button.danger { background: var(--err); border-color: var(--err); }
 button.link { background: none; border: none; color: var(--accent); padding: 0; }
+button:disabled { opacity: .4; cursor: default; }
+fieldset { border: 1px solid var(--line); border-radius: 6px; display: grid; gap: .25rem; }
 form.inline { display: inline; margin: 0; }
 .table { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }

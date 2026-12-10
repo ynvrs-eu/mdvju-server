@@ -7,18 +7,18 @@ import { NOTE_TOO_LARGE_MESSAGE, noteTooLarge } from "../shared/note-size";
 import { isNotePath, isPdfPath, normalizeVaultPath } from "../shared/vault-path-rules";
 import { toggleFavourite } from "../shared/viewer-state";
 import { ConflictError, GroupError, writeFileAtomic } from "./atomic-write";
-import { openSources, type Sources } from "./sources";
+import { vaultOnly, type Sources } from "./sources";
 import { resolveVaultPath } from "./vault-path";
-import { readViewerState, writeViewerState } from "./viewer-state";
+import { readStoredState, writeStoredState } from "./viewer-state";
 
 /** Case-insensitive name order for /tree; one collator for the module (localeCompare with options builds one per call). */
 const byName = new Intl.Collator(undefined, { sensitivity: "base" }).compare;
 
-export type VaultErrorKind = "invalid-path" | "not-found" | "conflict" | "too-large" | "io";
+export type VaultErrorKind = "invalid-path" | "not-found" | "read-only" | "conflict" | "too-large" | "io";
 
 /**
  * The one error type the vault throws. The routes map `kind` to a status
- * (400, 404, 409, 413, 500) and send `message` as the JSON error.
+ * (400, 404, 403, 409, 413, 500) and send `message` as the JSON error.
  */
 export class VaultError extends Error {
   constructor(
@@ -46,14 +46,15 @@ export type Vault = ReturnType<typeof openVault>;
  * safety of a write live here, so a route only parses its request and calls
  * one of these.
  *
- * Paths are API paths: an extra source's files are under its name
- * (src/sources.ts), each checked against its own source's root. A plain
- * folder is a vault with no extra sources.
+ * Paths are API paths (src/sources.ts): with two or more sources they
+ * start with the source's id, and each is checked against its own
+ * source's root. A plain folder is one source.
  */
 export function openVault(vault: Sources | string) {
-  const sources = typeof vault === "string" ? openSources(vault) : vault;
-  // Home and favourites live in the default source, whichever source they name.
-  const stateRoot = sources.all[0].root;
+  const sources = typeof vault === "string" ? vaultOnly(vault) : vault;
+  // Home and favourites live in the primary source, whichever source they name.
+  const stateRoot = sources.primary.root;
+  const layout = { primary: sources.primary.id, ids: sources.all.map((s) => s.id) };
 
   function resolve(rel: string): string {
     const located = sources.locate(rel);
@@ -127,13 +128,29 @@ export function openVault(vault: Sources | string) {
     }
   }
 
-  // A corrupt state.json throws here, so a read-modify-write refuses
+  /** Stored (canonical) state as the API names it now: entries in a source not served are left out, not lost. */
+  function apiState(stored: ViewerState): ViewerState {
+    return {
+      homePath: stored.homePath === null ? null : sources.fromStored(stored.homePath),
+      favourites: stored.favourites.map((f) => sources.fromStored(f)).filter((f): f is string => f !== null),
+    };
+  }
+
+  /** An API path as home and favourites store it: "<id>/<path in the source>". */
+  function storedPath(rel: string): string {
+    resolve(rel);
+    const stored = sources.toStored(rel);
+    if (stored === null) throw new VaultError("invalid-path", "path escapes vault root");
+    return stored;
+  }
+
+  // A corrupt state file throws here, so a read-modify-write refuses
   // instead of wiping every favourite.
   function updateState(edit: (state: ViewerState) => ViewerState): ViewerState {
     try {
-      const state = edit(readViewerState(stateRoot));
-      writeViewerState(stateRoot, state);
-      return state;
+      const state = edit(readStoredState(stateRoot, layout));
+      writeStoredState(stateRoot, state);
+      return apiState(state);
     } catch {
       throw new VaultError("io", "failed to update state");
     }
@@ -157,6 +174,7 @@ export function openVault(vault: Sources | string) {
      */
     updateNote(rel: string, edit: (content: string) => string): string {
       const resolved = resolveNote(rel);
+      if (sources.locate(rel)?.source.readOnly) throw new VaultError("read-only", "this source is read-only: changes can't be saved");
       const before = statFile(resolved);
       if (noteTooLarge(before.size)) throw new VaultError("too-large", NOTE_TOO_LARGE_MESSAGE);
       const updated = edit(readFile(resolved));
@@ -173,6 +191,8 @@ export function openVault(vault: Sources | string) {
     },
 
     listDir(rel: string): DirectoryListing {
+      // With two or more sources the top level is the sources, in order.
+      if (sources.prefixed && normalizeVaultPath(rel) === "") return { folders: sources.all.map((s) => s.id), files: [], pdfs: [] };
       const located = sources.locate(rel);
       if (located === null || resolveVaultPath(located.source.root, located.rel) === null) {
         throw new VaultError("invalid-path", "invalid path");
@@ -180,40 +200,30 @@ export function openVault(vault: Sources | string) {
       const { source } = located;
       const listing = listDirectory(source.root, located.rel);
       if (listing === null) throw new VaultError("not-found", "directory not found");
-      if (source.name !== "") {
-        const at = (p: string) => sources.toPath(source, p);
-        return { folders: listing.folders.map(at), files: listing.files.map(at), pdfs: (listing.pdfs ?? []).map(at) };
-      }
-      // The default source's root: its entries an extra source shadows are
-      // left out, and the extra sources are its folders too.
-      if (sources.names.size === 0 || normalizeVaultPath(located.rel) !== "") return listing;
-      const keep = (p: string) => !sources.shadowed(p);
-      return {
-        folders: [...listing.folders.filter(keep), ...sources.names].sort(byName),
-        files: listing.files.filter(keep),
-        pdfs: (listing.pdfs ?? []).filter(keep),
-      };
+      if (!sources.prefixed) return listing;
+      const at = (p: string) => sources.toPath(source, p);
+      return { folders: listing.folders.map(at), files: listing.files.map(at), pdfs: (listing.pdfs ?? []).map(at) };
     },
 
     /** Home page + favourites. Empty defaults when the state file is missing or corrupt. */
     readState(): ViewerState {
       try {
-        return readViewerState(stateRoot);
+        return apiState(readStoredState(stateRoot, layout));
       } catch {
         return { homePath: null, favourites: [] };
       }
     },
 
     setHome(rel: string): ViewerState {
-      resolve(rel);
-      return updateState((state) => ({ ...state, homePath: rel }));
+      const stored = storedPath(rel);
+      return updateState((state) => ({ ...state, homePath: stored }));
     },
 
     // A toggle, not a client-sent full list: the read-modify-write here
     // means a stale client copy can't clobber favourites added elsewhere.
     toggleFavourite(rel: string): ViewerState {
-      resolve(rel);
-      return updateState((state) => toggleFavourite(state, rel));
+      const stored = storedPath(rel);
+      return updateState((state) => toggleFavourite(state, stored));
     },
 
     /**

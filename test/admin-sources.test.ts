@@ -1,12 +1,13 @@
-// The admin Sources page (src/admin/sources-page.ts): the saved source
-// list, add/remove/rename applied live, and home and favourites moved on
-// a rename.
+// The admin Sources page (src/admin/sources-page.ts): the list of every
+// source (the main vault included), add with the id shown first,
+// reorder, rename (the name only) and remove, each applied live. Ids are
+// written on the first save and never change, so home and favourites
+// never move.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import * as fs from "fs";
 import * as path from "path";
-import { moveStatePrefix, unservedStateFolders } from "../src/viewer-state";
 import { makeVault, type TestVault } from "./support";
 import { get, makeAdmin, post, setUp, signIn, type AdminHarness } from "./admin-support";
 
@@ -32,11 +33,20 @@ async function start() {
 
 const api = (url: string, query: Record<string, string> = {}) => request(h.app).get(url).query(query).set("Authorization", `Bearer ${TOKEN}`);
 const apiPost = (url: string, body: object) => request(h.app).post(url).send(body).set("Authorization", `Bearer ${TOKEN}`);
-const settings = () => {
-  const file = path.join(v.secrets, "settings.json");
-  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf-8")) : null;
-};
+const settingsFile = () => path.join(v.secrets, "settings.json");
+const settings = () => (fs.existsSync(settingsFile()) ? JSON.parse(fs.readFileSync(settingsFile(), "utf-8")) : null);
+const saveSettings = (sources: object[]) => fs.writeFileSync(settingsFile(), JSON.stringify({ version: 1, settings: {}, sources }));
 const form = (url: string, body: Record<string, string>) => post(h, url, { _csrf: csrf, ...body }, cookie);
+const state2 = () => path.join(v.root, ".mdvju/state2.json");
+const fingerprint = (file: string) => (fs.existsSync(file) ? `${fs.readFileSync(file, "utf-8")}@${fs.statSync(file).mtimeMs}` : null);
+
+/** Adds through both steps; returns the confirmation page's text and the final response. */
+async function add(folderName: string, name = "") {
+  const preview = await form("/admin/sources/add", { type: "folder", folder: folderName, name });
+  if (preview.status !== 200) return { preview, done: preview };
+  const done = await form("/admin/sources/add/confirm", { folder: folderName, name });
+  return { preview, done };
+}
 
 beforeEach(() => {
   v = makeVault({ "Home.md": "# Home\n" });
@@ -45,207 +55,254 @@ beforeEach(() => {
 afterEach(() => v.cleanup());
 
 describe("with no saved list", () => {
-  it("behaves as v1.2.0: every subfolder is a source named after itself, and viewing the page saves nothing", async () => {
+  it("shows the derived list, the main vault first and marked, and viewing it saves nothing", async () => {
     folder("Work", { "A.md": "# A\n" });
     folder("Archive", { "Old.md": "# Old\n" });
     await start();
-    expect((await api("/tree")).body.folders).toEqual(["Archive", "Work"]);
+    expect((await api("/tree")).body.folders).toEqual(["vault", "Archive", "Work"]);
     const page = await get(h, "/admin/sources", cookie);
     expect(page.status).toBe(200);
     expect(page.text).toContain("No list saved yet");
-    expect(page.text).toContain("<td>Work</td>");
+    expect(page.text).toContain("Main vault (from compose)");
+    expect(page.text).toContain("<code>Archive</code>");
+    expect(page.text).toContain("Main vault folder");
+    expect(page.text).toContain("Folder “Work” in the sources folder");
+    // The main vault has no Remove link; the others do.
+    expect(page.text).not.toContain("/admin/sources/remove?id=vault");
+    expect(page.text).toContain("/admin/sources/remove?id=Work");
     expect(settings()).toBeNull();
   });
 
-  it("a folder mounted after startup can be added; the first change saves the whole list", async () => {
+  it("a folder mounted after startup can be added; the first change writes the whole list with explicit ids", async () => {
     folder("Work", { "A.md": "# A\n" });
     await start();
     folder("Later", { "L.md": "# L\n" });
     expect((await get(h, "/admin/sources", cookie)).text).toContain("<option>Later</option>");
-    expect((await form("/admin/sources/add", { folder: "Later", name: "" })).status).toBe(303);
+    expect((await add("Later")).done.status).toBe(303);
     expect(settings().sources).toEqual([
-      { type: "folder", name: "Work", folder: "Work" },
-      { type: "folder", name: "Later", folder: "Later" },
+      { id: "vault", name: "vault", type: "folder", vault: true },
+      { id: "Work", name: "Work", type: "folder", folder: "Work" },
+      { id: "Later", name: "Later", type: "folder", folder: "Later" },
     ]);
-    expect((await api("/tree")).body.folders).toEqual(["Later", "Work"]);
+    expect((await api("/tree")).body.folders).toEqual(["vault", "Work", "Later"]);
   });
 
   it("refuses the first save when a served source is a link out of SOURCES_DIR, which a saved list can't hold", async () => {
     folder("Work");
     fs.symlinkSync(v.outside, path.join(path.dirname(v.root), "sources", "Linked"), "dir");
     await start();
-    expect((await api("/tree")).body.folders).toEqual(["Linked", "Work"]);
-    const res = await form("/admin/sources/remove", { name: "Work" });
+    expect((await api("/tree")).body.folders).toEqual(["vault", "Linked", "Work"]);
+    const res = await form("/admin/sources/remove", { id: "Work" });
     expect(res.status).toBe(400);
     expect(res.text).toContain("can&#39;t be kept in a saved list");
     expect(settings()).toBeNull();
-    // That source itself can be removed, which saves the rest.
-    expect((await form("/admin/sources/remove", { name: "Linked" })).status).toBe(303);
-    expect(settings().sources).toEqual([{ type: "folder", name: "Work", folder: "Work" }]);
+    // Removing the link itself is allowed, and saves the rest.
+    expect((await form("/admin/sources/remove", { id: "Linked" })).status).toBe(303);
+    expect(settings().sources.map((e: { id: string }) => e.id)).toEqual(["vault", "Work"]);
   });
 });
 
-describe("changes apply without a restart", () => {
-  beforeEach(async () => {
-    folder("work-notes", { "A.md": "# A\n\n- [ ] task\n", "Sub/B.md": "# B\n" });
-    folder("other", { "O.md": "# O\n" });
-    // Saved list with one of the two.
-    fs.writeFileSync(path.join(v.secrets, "settings.json"), JSON.stringify({ version: 1, settings: {}, sources: [{ type: "folder", name: "Work", folder: "work-notes" }] }));
+describe("add", () => {
+  it("shows the id before saving, and saves nothing until confirmed", async () => {
+    folder("Work", { "A.md": "# A\n" });
     await start();
+    folder("Other", { "O.md": "# O\n" });
+    const preview = await form("/admin/sources/add", { type: "folder", folder: "Other", name: "Old Notes" });
+    expect(preview.status).toBe(200);
+    expect(preview.text).toContain("<code>Old Notes</code>");
+    expect(preview.text).not.toContain("With two sources");
+    expect(settings()).toBeNull();
+    expect((await form("/admin/sources/add/confirm", { folder: "Other", name: "Old Notes" })).status).toBe(303);
+    expect((await api("/tree")).body.folders).toEqual(["vault", "Work", "Old Notes"]);
+    expect((await api("/search", { q: "o.md" })).body.results).toContain("Old Notes/O.md");
   });
 
-  it("add: the new source is in /tree and /search at once", async () => {
-    expect((await api("/tree")).body.folders).toEqual(["Work"]);
-    const res = await form("/admin/sources/add", { folder: "other", name: "Other" });
-    expect(res.status).toBe(303);
-    expect(res.headers.location).toBe("/admin/sources?done=added");
-    expect((await api("/tree")).body.folders).toEqual(["Other", "Work"]);
-    expect((await api("/search", { q: "O.md" })).body.results).toContain("Other/O.md");
-    expect(h.logs.join("\n")).toMatch(/admin: source "Other" added \(folder other\)/);
+  it("numbers the id past the ids in use; the name stays as given", async () => {
+    folder("Work");
+    folder("work2");
+    await start();
+    const { preview } = await add("work2", "Work");
+    // A name that's taken is refused; the id numbering applies to a free name whose id is taken.
+    expect(preview.status).toBe(400);
+    expect(preview.text).toContain("already");
+    saveSettings([{ id: "vault", type: "folder", vault: true }, { id: "Work", name: "Job", type: "folder", folder: "Work" }]);
+    expect((await add("work2", "Work")).done.status).toBe(303);
+    expect(settings().sources.at(-1)).toEqual({ id: "Work-2", name: "Work", type: "folder", folder: "work2" });
   });
 
-  it("remove: gone from /tree and /search, the folder untouched and offered again", async () => {
-    expect((await get(h, "/admin/sources/remove?name=Work", cookie)).text).toContain("The app stops showing <strong>Work</strong>.");
-    expect((await form("/admin/sources/remove", { name: "Work" })).status).toBe(303);
+  it("making the second source says once what changes in the app; home and favourites move along by themselves", async () => {
+    await start();
     expect((await api("/tree")).body.folders).toEqual([]);
-    expect((await api("/search", { q: "A.md" })).body.results).toEqual([]);
-    expect(fs.existsSync(path.join(path.dirname(v.root), "sources", "work-notes", "A.md"))).toBe(true);
-    expect((await get(h, "/admin/sources", cookie)).text).toContain("<option>work-notes</option>");
-  });
-
-  it("rename: /tree and /search use the new name, and home and favourites move along", async () => {
-    await apiPost("/home", { path: "Work/A.md" });
-    await apiPost("/favourites/toggle", { path: "Work/Sub/B.md" });
+    await apiPost("/home", { path: "Home.md" });
     await apiPost("/favourites/toggle", { path: "Home.md" });
-    const res = await form("/admin/sources/rename", { name: "Work", newName: "Job" });
-    expect(res.status).toBe(303);
-    expect((await api("/tree")).body.folders).toEqual(["Job"]);
-    expect((await api("/search", { q: "B.md" })).body.results).toEqual(["Job/Sub/B.md"]);
-    expect((await api("/state")).body).toEqual({ homePath: "Job/A.md", favourites: ["Job/Sub/B.md", "Home.md"] });
-    expect(settings().sources).toEqual([{ type: "folder", name: "Job", folder: "work-notes" }]);
-    expect(h.logs.join("\n")).toMatch(/admin: source "Work" renamed to "Job"/);
+    const before = fingerprint(state2());
+    folder("Work", { "A.md": "# A\n" });
+    const { preview, done } = await add("Work");
+    expect(preview.text).toContain("With two sources, the app shows sources at the top");
+    expect(done.status).toBe(303);
+    expect((await api("/tree")).body.folders).toEqual(["vault", "Work"]);
+    expect((await api("/state")).body).toEqual({ homePath: "vault/Home.md", favourites: ["vault/Home.md"] });
+    expect(fingerprint(state2())).toBe(before);
+    folder("Third");
+    expect((await add("Third")).preview.text).not.toContain("With two sources");
   });
 
-  // A read-only file stops no write by root.
-  it.skipIf(process.getuid?.() === 0)("if the list can't be written, the rename doesn't happen and home and favourites move back", async () => {
-    await apiPost("/favourites/toggle", { path: "Work/A.md" });
-    fs.chmodSync(path.join(v.secrets, "settings.json"), 0o400);
-    const res = await form("/admin/sources/rename", { name: "Work", newName: "Job" });
-    expect(res.status).toBe(500);
-    expect((await api("/tree")).body.folders).toEqual(["Work"]);
-    expect((await api("/state")).body.favourites).toEqual(["Work/A.md"]);
-  });
-
-  it("a rename onto a name a favourite already uses lists that favourite once", async () => {
-    v.put(".mdvju/state.json", JSON.stringify({ homePath: null, favourites: ["Work/A.md", "Job/A.md"] }));
-    expect((await form("/admin/sources/rename", { name: "Work", newName: "Job" })).status).toBe(303);
-    expect((await api("/state")).body.favourites).toEqual(["Job/A.md"]);
-  });
-
-  it("a tick in the source while it's renamed isn't lost, and neither is the state", async () => {
-    await apiPost("/favourites/toggle", { path: "Work/A.md" });
-    const [tick, rename] = await Promise.all([
-      apiPost("/file/checkbox", { path: "Work/A.md", line: 3, checked: true, expectedLine: "- [ ] task" }),
-      form("/admin/sources/rename", { name: "Work", newName: "Job" }),
-    ]);
-    expect(rename.status).toBe(303);
-    // The tick went to the old app (Work/...) or the new one (a 404 for the old name); either way nothing is half-written.
-    if (tick.status === 200) expect(fs.readFileSync(path.join(path.dirname(v.root), "sources", "work-notes", "A.md"), "utf-8")).toContain("- [x] task");
-    else expect(tick.status).toBe(404);
-    expect((await api("/state")).body.favourites).toEqual(["Job/A.md"]);
-    expect((await apiPost("/file/checkbox", { path: "Job/A.md", line: 3, checked: false, expectedLine: tick.status === 200 ? "- [x] task" : "- [ ] task" })).status).toBe(200);
-  });
-});
-
-describe("unservedStateFolders", () => {
-  it("names top-level folders home or favourites point into that are neither a source nor in the vault", () => {
-    v.put("Notes/N.md", "# N\n");
-    v.put(".mdvju/state.json", JSON.stringify({ homePath: "Gone/A.md", favourites: ["Notes/N.md", "Work/B.md", "Old/C.md", "Home.md"] }));
-    expect(unservedStateFolders(v.root, ["Work"])).toEqual(["Gone", "Old"]);
-    v.put(".mdvju/state.json", "{ corrupt");
-    expect(unservedStateFolders(v.root, [])).toEqual([]);
-  });
-});
-
-describe("moveStatePrefix", () => {
-  it("moves only paths in that folder (not Workshop/), leaves a missing state file alone, and never writes over a corrupt one", () => {
-    expect(moveStatePrefix(v.root, "Work", "Job")).toBe(false);
-    expect(fs.existsSync(path.join(v.root, ".mdvju", "state.json"))).toBe(false);
-    v.put(".mdvju/state.json", JSON.stringify({ homePath: "Workshop/A.md", favourites: ["Work", "Work/x.md", "Workshop/y.md", "a/Work/z.md"] }));
-    expect(moveStatePrefix(v.root, "Work", "Job")).toBe(true);
-    expect(JSON.parse(v.read(".mdvju/state.json"))).toEqual({ homePath: "Workshop/A.md", favourites: ["Job", "Job/x.md", "Workshop/y.md", "a/Work/z.md"] });
-    v.put(".mdvju/state.json", "{ corrupt");
-    expect(() => moveStatePrefix(v.root, "Job", "Work")).toThrow();
-    expect(v.read(".mdvju/state.json")).toBe("{ corrupt");
-  });
-});
-
-describe("validation", () => {
-  beforeEach(async () => {
-    folder("work-notes", { "A.md": "# A\n" });
-    folder("other");
-    fs.writeFileSync(path.join(v.secrets, "settings.json"), JSON.stringify({ version: 1, settings: {}, sources: [{ type: "folder", name: "Work", folder: "work-notes" }] }));
+  it("refuses a folder outside SOURCES_DIR, by path or by a link, a type that isn't built, and writes nothing", async () => {
+    folder("work-notes");
+    saveSettings([{ id: "vault", type: "folder", vault: true }, { id: "Work", type: "folder", folder: "work-notes" }]);
     await start();
-  });
-
-  it("refuses a folder outside SOURCES_DIR, by path or by a link, and writes nothing", async () => {
     fs.symlinkSync(v.outside, path.join(path.dirname(v.root), "sources", "escape"), "dir");
-    const before = fs.readFileSync(path.join(v.secrets, "settings.json"), "utf-8");
+    const before = fs.readFileSync(settingsFile(), "utf-8");
     for (const f of ["../vault", "escape", "..", "work-notes/../../vault", "", "nope"]) {
-      const res = await form("/admin/sources/add", { folder: f, name: "X" });
-      expect(res.status, f).toBe(400);
+      expect((await form("/admin/sources/add", { type: "folder", folder: f, name: "X" })).status, f).toBe(400);
+      expect((await form("/admin/sources/add/confirm", { folder: f, name: "X" })).status, f).toBe(400);
     }
-    expect(fs.readFileSync(path.join(v.secrets, "settings.json"), "utf-8")).toBe(before);
-    expect((await get(h, "/admin/sources", cookie)).text).not.toContain("<option>escape</option>");
+    folder("other");
+    expect((await form("/admin/sources/add", { type: "GitHub", folder: "other", name: "X" })).status).toBe(400);
+    expect(fs.readFileSync(settingsFile(), "utf-8")).toBe(before);
+    const page = (await get(h, "/admin/sources", cookie)).text;
+    expect(page).not.toContain("<option>escape</option>");
+    // The future types are listed, and can't be picked.
+    for (const t of ["GitHub", "Forgejo", "Nextcloud", "OneDrive", "Google Drive"]) expect(page).toContain(`value="${t}" disabled`);
   });
 
-  it("refuses a dot name, a slash, a duplicate, an over-long name and a folder already in use", async () => {
+  it("refuses a dot name, a slash, a taken name, an over-long name and a folder already in use", async () => {
+    folder("work-notes");
+    folder("other");
+    saveSettings([{ id: "vault", type: "folder", vault: true }, { id: "Work", type: "folder", folder: "work-notes" }]);
+    await start();
     for (const [body, message] of [
       [{ folder: "other", name: ".hidden" }, "may not start with"],
       [{ folder: "other", name: "a/b" }, "may not contain"],
       [{ folder: "other", name: "Work" }, "already"],
+      [{ folder: "other", name: "vault" }, "already"],
       [{ folder: "other", name: "x".repeat(61) }, "at most 60"],
       [{ folder: "work-notes", name: "Again" }, "is a source already"],
     ] as const) {
-      const res = await form("/admin/sources/add", body);
+      const res = await form("/admin/sources/add", { type: "folder", ...body });
       expect(res.status, body.name).toBe(400);
       expect(res.text, body.name).toContain(message);
     }
-    expect((await api("/tree")).body.folders).toEqual(["Work"]);
+    expect((await api("/tree")).body.folders).toEqual(["vault", "Work"]);
+  });
+});
+
+describe("reorder, rename, remove", () => {
+  beforeEach(async () => {
+    folder("work-notes", { "A.md": "# A\n\n- [ ] task\n" });
+    folder("archive", { "Old.md": "# Old\n" });
+    saveSettings([
+      { id: "vault", type: "folder", vault: true },
+      { id: "Work", type: "folder", folder: "work-notes" },
+      { id: "Archive", type: "folder", folder: "archive" },
+    ]);
+    await start();
+    await apiPost("/home", { path: "Work/A.md" });
+    await apiPost("/favourites/toggle", { path: "Archive/Old.md" });
   });
 
-  it("shadowing the vault's own top-level folder needs the explicit tick", async () => {
-    v.put("Notes/Mine.md", "# Mine\n");
-    const refused = await form("/admin/sources/add", { folder: "other", name: "Notes" });
-    expect(refused.status).toBe(400);
-    expect(refused.text).toContain("hide the vault&#39;s folder");
-    expect((await api("/tree")).body.folders).toEqual(["Notes", "Work"]);
-    expect((await form("/admin/sources/add", { folder: "other", name: "Notes", hideVaultFolder: "1" })).status).toBe(303);
-    expect((await api("/tree", { path: "Notes" })).body.files).toEqual([]);
-    // Renaming onto a vault folder needs it too.
-    expect((await form("/admin/sources/rename", { name: "Work", newName: "Notes" })).status).toBe(400);
+  it("↑/↓ change the order and keep every id; state isn't touched", async () => {
+    const before = fingerprint(state2());
+    expect((await form("/admin/sources/move", { id: "Archive", direction: "up" })).status).toBe(303);
+    expect((await api("/tree")).body.folders).toEqual(["vault", "Archive", "Work"]);
+    expect((await form("/admin/sources/move", { id: "vault", direction: "down" })).status).toBe(303);
+    expect((await api("/tree")).body.folders).toEqual(["Archive", "vault", "Work"]);
+    // At the end already: nothing changes.
+    expect((await form("/admin/sources/move", { id: "Work", direction: "down" })).status).toBe(303);
+    expect(settings().sources.map((e: { id: string }) => e.id)).toEqual(["Archive", "vault", "Work"]);
+    expect((await api("/state")).body).toEqual({ homePath: "Work/A.md", favourites: ["Archive/Old.md"] });
+    expect(fingerprint(state2())).toBe(before);
+    expect((await form("/admin/sources/move", { id: "Nope", direction: "up" })).status).toBe(404);
   });
 
-  it("a rename refuses an invalid or taken name and changes nothing", async () => {
-    expect((await form("/admin/sources/rename", { name: "Work", newName: ".x" })).status).toBe(400);
-    expect((await form("/admin/sources/rename", { name: "Nope", newName: "Y" })).status).toBe(404);
-    expect((await api("/tree")).body.folders).toEqual(["Work"]);
+  it("rename changes only the name: paths, home, favourites and the state file stay", async () => {
+    const before = fingerprint(state2());
+    const page = await get(h, "/admin/sources/rename?id=Work", cookie);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain("The id <code>Work</code> stays");
+    expect((await form("/admin/sources/rename", { id: "Work", newName: "Job" })).status).toBe(303);
+    expect(settings().sources[1]).toEqual({ id: "Work", name: "Job", type: "folder", folder: "work-notes" });
+    expect((await api("/tree")).body.folders).toEqual(["vault", "Work", "Archive"]);
+    expect((await api("/sources")).body.sources.map((s: { name: string }) => s.name)).toEqual(["vault", "Job", "Archive"]);
+    expect((await api("/state")).body).toEqual({ homePath: "Work/A.md", favourites: ["Archive/Old.md"] });
+    expect(fingerprint(state2())).toBe(before);
+    // The main vault can be renamed too.
+    expect((await form("/admin/sources/rename", { id: "vault", newName: "Notes" })).status).toBe(303);
+    expect((await api("/sources")).body.sources[0]).toMatchObject({ id: "vault", name: "Notes" });
   });
 
-  it("an entry of a type this server doesn't know is shown and can be removed", async () => {
-    fs.writeFileSync(
-      path.join(v.secrets, "settings.json"),
-      JSON.stringify({ version: 1, settings: {}, sources: [{ type: "folder", name: "Work", folder: "work-notes" }, { type: "git", name: "Repo", url: "https://example.invalid/r.git" }] }),
-    );
-    await form("/admin/sources/add", { folder: "other", name: "Other" }); // applies the file
+  it("rename refuses an invalid or taken name, or an unknown source, and changes nothing", async () => {
+    const before = fs.readFileSync(settingsFile(), "utf-8");
+    expect((await form("/admin/sources/rename", { id: "Work", newName: ".x" })).status).toBe(400);
+    expect((await form("/admin/sources/rename", { id: "Work", newName: "Archive" })).status).toBe(400);
+    expect((await form("/admin/sources/rename", { id: "Nope", newName: "Y" })).status).toBe(404);
+    expect(fs.readFileSync(settingsFile(), "utf-8")).toBe(before);
+  });
+
+  it("remove hides the source; its favourites are kept and come back when it's added again with the same id", async () => {
+    const page = await get(h, "/admin/sources/remove?id=Archive", cookie);
+    expect(page.text).toContain("Favourites in it are kept");
+    expect((await form("/admin/sources/remove", { id: "Archive" })).status).toBe(303);
+    expect((await api("/tree")).body.folders).toEqual(["vault", "Work"]);
+    expect((await api("/state")).body).toEqual({ homePath: "Work/A.md", favourites: [] });
+    expect(fs.existsSync(path.join(path.dirname(v.root), "sources", "archive", "Old.md"))).toBe(true);
+    expect((await get(h, "/admin/sources", cookie)).text).toContain("<option>archive</option>");
+    expect((await add("archive", "Archive")).done.status).toBe(303);
+    expect((await api("/state")).body).toEqual({ homePath: "Work/A.md", favourites: ["Archive/Old.md"] });
+  });
+
+  it("the main vault can't be removed", async () => {
+    const page = await get(h, "/admin/sources/remove?id=vault", cookie);
+    expect(page.status).toBe(400);
+    expect(page.text).toContain("docker-compose.yml");
+    expect((await form("/admin/sources/remove", { id: "vault" })).status).toBe(400);
+    expect(settings().sources.map((e: { id: string }) => e.id)).toEqual(["vault", "Work", "Archive"]);
+  });
+
+  it("a tick in a source while the list changes isn't lost", async () => {
+    const [tick] = await Promise.all([
+      apiPost("/file/checkbox", { path: "Work/A.md", line: 3, checked: true, expectedLine: "- [ ] task" }),
+      form("/admin/sources/rename", { id: "Work", newName: "Job" }),
+    ]);
+    expect(tick.status).toBe(200);
+    expect(fs.readFileSync(path.join(path.dirname(v.root), "sources", "work-notes", "A.md"), "utf-8")).toContain("- [x] task");
+  });
+
+  it("an entry of a type this server doesn't know is shown, kept on other changes, and can be removed", async () => {
+    saveSettings([
+      { id: "vault", type: "folder", vault: true },
+      { id: "Work", type: "folder", folder: "work-notes" },
+      { id: "Repo", type: "git", url: "https://example.invalid/r.git" },
+    ]);
+    await form("/admin/sources/move", { id: "Repo", direction: "up" }); // applies the file
     const page = (await get(h, "/admin/sources", cookie)).text;
     expect(page).toContain("not known to this server version");
-    expect((await form("/admin/sources/remove", { name: "Repo" })).status).toBe(303);
-    expect(settings().sources.map((e: { name: string }) => e.name)).toEqual(["Work", "Other"]);
+    expect(page).toContain("not served: see the log");
+    expect(settings().sources.map((e: { id: string }) => e.id)).toEqual(["vault", "Repo", "Work"]);
+    expect(settings().sources[1]).toEqual({ id: "Repo", type: "git", url: "https://example.invalid/r.git" });
+    expect((await form("/admin/sources/remove", { id: "Repo" })).status).toBe(303);
+    expect(settings().sources.map((e: { id: string }) => e.id)).toEqual(["vault", "Work"]);
   });
 
   it("a change without the CSRF token is refused", async () => {
-    expect((await post(h, "/admin/sources/remove", { name: "Work" }, cookie)).status).toBe(403);
-    expect((await api("/tree")).body.folders).toEqual(["Work"]);
+    expect((await post(h, "/admin/sources/remove", { id: "Work" }, cookie)).status).toBe(403);
+    expect((await post(h, "/admin/sources/move", { id: "Work", direction: "up" }, cookie)).status).toBe(403);
+    expect((await api("/tree")).body.folders).toEqual(["vault", "Work", "Archive"]);
+  });
+});
+
+describe("a list saved before ids existed", () => {
+  it("gets ids from the names, keeping the paths it had; the next save writes them", async () => {
+    folder("work-notes", { "A.md": "# A\n" });
+    folder("other");
+    saveSettings([{ type: "folder", name: "Work", folder: "work-notes" }]);
+    await start();
+    expect((await api("/tree")).body.folders).toEqual(["vault", "Work"]);
+    expect((await add("other", "Other")).done.status).toBe(303);
+    expect(settings().sources).toEqual([
+      { id: "vault", name: "vault", type: "folder", vault: true },
+      { id: "Work", name: "Work", type: "folder", folder: "work-notes" },
+      { id: "Other", name: "Other", type: "folder", folder: "other" },
+    ]);
   });
 });

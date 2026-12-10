@@ -73,13 +73,34 @@ describe.each(wanted)("%s", (name) => {
     expect(await page.textContent("h1")).toBe("Pairing code");
     expect(await page.locator(".qr svg").count()).toBe(1);
 
-    // Sources: add a folder mounted after the start.
+    // Sources: add a folder mounted after the start (the id is shown
+    // first, with what a second source changes), move it up, rename it,
+    // remove it. Every step a form POST, no script.
+    const sources = () => h.rt.config().sources.map((s) => `${s.id}:${s.name}`);
     fs.mkdirSync(path.join(h.sourcesDir, "later"));
     await page.goto(`${base}/admin/sources`);
-    await page.fill('input[name="name"]', "Later");
-    await page.click("text=Add source");
+    await page.fill('input[name="name"]', "Later notes");
+    await page.click("button:has-text('Next')");
+    expect(await page.textContent("main")).toContain("With two sources");
+    expect(await page.textContent("main")).toContain("Later notes");
+    await page.click("button:has-text('Add source')");
     expect(await page.textContent(".notice")).toContain("Source added");
-    expect(h.rt.config().extraSources.map((s) => s.name)).toEqual(["Later"]);
+    expect(sources()).toEqual(["vault:vault", "Later notes:Later notes"]);
+
+    await page.click('button[aria-label="Move Later notes up"]');
+    expect(await page.textContent(".notice")).toContain("Order changed");
+    expect(sources()).toEqual(["Later notes:Later notes", "vault:vault"]);
+
+    await page.click('a[href="/admin/sources/rename?id=Later%20notes"]');
+    await page.fill('input[name="newName"]', "Archive");
+    await page.click("button:has-text('Rename')");
+    expect(await page.textContent(".notice")).toContain("Source renamed");
+    expect(sources()).toEqual(["Later notes:Archive", "vault:vault"]);
+
+    await page.click('a[href="/admin/sources/remove?id=Later%20notes"]');
+    await page.click("button:has-text('Remove')");
+    expect(await page.textContent(".notice")).toContain("Source removed");
+    expect(sources()).toEqual(["vault:vault"]);
 
     // Settings: save a value.
     await page.goto(`${base}/admin/settings`);

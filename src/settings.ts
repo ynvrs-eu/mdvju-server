@@ -14,15 +14,20 @@ import { createFileLock } from "./file-lock";
  */
 
 /**
- * One note source in the saved list. `type` says what kind of source it is;
- * "folder" (a subfolder of SOURCES_DIR) is the only kind so far. An entry of
+ * One note source in the saved list, in display order. `type` says what
+ * kind of source it is; "folder" is the only kind so far. An entry of
  * another type is kept in the file as it is, and skipped with a warning
- * by a server that doesn't know it.
+ * by a server that doesn't know it. Everything besides `id`, `name` and
+ * `type` is the type's own (source-types.ts).
  */
 export interface SourceEntry {
+  /** Never changes once saved: the path prefix, and the source in links and stored state. The UI always writes it. */
+  id?: string;
+  /** What the app shows; the id when left out. */
+  name?: string;
   type: string;
-  /** The top-level folder name the app shows. */
-  name: string;
+  /** For "folder": the folder is VAULT_ROOT. Exactly one entry has it. */
+  vault?: boolean;
   /** For "folder": a subfolder name of SOURCES_DIR (one level). */
   folder?: string;
   [other: string]: unknown;
@@ -43,9 +48,10 @@ export interface SettingsFile {
   version: 1;
   settings: StoredSettings;
   /**
-   * The note sources. Missing (every install before the admin UI): every
-   * subfolder of SOURCES_DIR is a source named after itself. The first
-   * save from the UI writes the explicit list.
+   * The note sources. Missing (every install before the admin UI): the
+   * vault and every subfolder of SOURCES_DIR, with ids and names from the
+   * folder names. The first save from the UI writes the explicit list,
+   * which freezes the ids.
    */
   sources?: SourceEntry[];
 }
@@ -84,8 +90,9 @@ export function parseSettings(text: string, file: string): SettingsFile {
     }
   }
   if (d.sources !== undefined) {
-    if (!Array.isArray(d.sources) || d.sources.some((s) => s === null || typeof s !== "object" || typeof s.type !== "string" || typeof s.name !== "string")) {
-      throw new SettingsFileError(`${file}: "sources" must be a list of { type, name, ... }`);
+    const optionalString = (x: unknown) => x === undefined || typeof x === "string";
+    if (!Array.isArray(d.sources) || d.sources.some((s) => s === null || typeof s !== "object" || Array.isArray(s) || typeof s.type !== "string" || !optionalString(s.id) || !optionalString(s.name))) {
+      throw new SettingsFileError(`${file}: "sources" must be a list of { id, name, type, ... }`);
     }
   }
   return d as SettingsFile;
