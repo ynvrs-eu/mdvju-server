@@ -4,7 +4,7 @@ The mdvju server holds the keys to someone's notes, so security reports are very
 
 ## Reporting a vulnerability
 
-Email **security@mdvju.app**. Please don't open a public issue for a vulnerability.
+Email **security@mdvju.app**. Please don't open a public issue for a vulnerability. The full disclosure policy, including what we promise and safe harbour for good-faith research, is at [mdvju.app/security](https://mdvju.app/security); this file adds what's in scope for the server.
 
 Include what you found, how to reproduce it (a request, a vault layout, a script), the version or commit, and what an attacker gains. You'll get a reply, and a fix goes into a release as soon as it's ready. Tell me if you'd like to be credited.
 
@@ -26,7 +26,7 @@ Not in scope:
 - Your reverse proxy, TLS setup or host.
 - Attacking servers we run (mdvju.app, demo.mdvju.app) with floods or load tests.
 - A vault or source you've chosen to serve: the server shows paired devices everything in it except dot-folders. That includes `GET /sources`, which gives every paired device each source's name and id, where it comes from (as the admin described it, never a path on the server), its note count and the time a note in it last changed.
-- The mdvju iPhone app itself: report app issues to the same address, but they're tracked separately.
+- The mdvju iPhone app: it's covered by the same policy, but tracked separately from this repository.
 
 ## Supported versions
 
