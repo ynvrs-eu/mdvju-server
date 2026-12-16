@@ -14,6 +14,8 @@ ENV NODE_ENV=production
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
+# The admin page's icon (src/admin/router.ts reads it from dist/assets).
+COPY assets/mdvju-server-icon-32.png assets/mdvju-server-icon-180.png ./dist/assets/
 
 # A fixed uid/gid (1001), so the files the server writes (ticked
 # checkboxes, home and favourites, the device registry) have a known
@@ -23,9 +25,9 @@ RUN addgroup -g 1001 app && adduser -S app -G app -u 1001
 USER app
 
 # VAULT_ROOT is a mounted volume (see docker-compose.yml). AUTH_TOKEN has
-# no default on purpose: without it only paired devices get in, and the
-# server refuses to start unless the devices file exists (SECRETS_DIR, a
-# mounted folder): it never runs open.
+# no default on purpose: without it only paired devices get in (the
+# registry is in SECRETS_DIR, a mounted folder). With neither, every
+# request for notes is refused: it never runs open.
 ENV PORT=3099
 EXPOSE 3099
 

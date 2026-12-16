@@ -6,3 +6,6 @@ dist/
 
 # The device registry and server secret (src/devices.ts)
 secrets/
+
+# v1.2.0 extracted for the state tests (test/v1.2.0.ts)
+test/.v1.2.0/

@@ -14,7 +14,23 @@ import { api, makeApp, makeEscapeSymlink, makeVault, type TestVault } from "./su
 const SOURCE = "backend";
 const TOKEN = "test-token-123";
 const VECTORS_DIR = path.resolve(__dirname, "../test/vectors/source");
+// The stored state a case starts with is 1.2's state.json; this server
+// reads it (each path into the vault, the one source) until it writes its
+// own state2.json, canonical: "vault/<path>" (the vault folder's name).
 const STATE_FILE = path.join(".mdvju", "state.json");
+const STATE2_FILE = path.join(".mdvju", "state2.json");
+
+/** The stored state as this server uses it: state2.json if written, else state.json. */
+function storedFile(root: string): string | null {
+  for (const f of [STATE2_FILE, STATE_FILE]) if (fs.existsSync(path.join(root, f))) return f;
+  return null;
+}
+
+/** A stored state2.json as the API names its paths with one source: without "vault/". */
+function unprefixed(state: { homePath: string | null; favourites: string[] }) {
+  const strip = (p: string) => (p.startsWith("vault/") ? p.slice("vault/".length) : `(not in the vault: ${p})`);
+  return { ...state, homePath: state.homePath === null ? null : strip(state.homePath), favourites: state.favourites.map(strip) };
+}
 
 interface Step {
   op: string;
@@ -177,10 +193,17 @@ async function run(http: Http, step: Step): Promise<unknown> {
       return answer(await http.post("/home", pathBody(step)));
     case "toggleFavourite":
       return answer(await http.post("/favourites/toggle", pathBody(step)));
-    case "stored":
-      return fs.existsSync(path.join(root, STATE_FILE)) ? JSON.parse(v!.read(STATE_FILE)) : null;
-    case "storedRaw":
-      return fs.existsSync(path.join(root, STATE_FILE)) ? v!.read(STATE_FILE) : null;
+    case "stored": {
+      const file = storedFile(root);
+      if (file === null) return null;
+      const state = JSON.parse(v!.read(file));
+      return file === STATE2_FILE ? unprefixed(state) : state;
+    }
+    case "storedRaw": {
+      // Only ever asked of a state this server hasn't written (a corrupt one kept as it is).
+      const file = storedFile(root);
+      return file === null ? null : v!.read(file);
+    }
     default:
       throw new Error(`source vector op "${step.op}" isn't implemented by the backend runner`);
   }

@@ -1,3 +1,5 @@
+<img src="assets/mdvju-server-icon-256.png" alt="The mdvju server icon: an open book as the crown of a small tree, inside a ring of folk-art flowers" width="128" height="128">
+
 The server for the mdvju iPhone app
 
 # mdvju server
@@ -11,7 +13,8 @@ You don't need it. mdvju reads a folder in iCloud Drive or On My iPhone on its o
 - **Your vault, served from your machine.** The phone doesn't need a copy of the vault. Note text is fetched when you open a note; images and other attachments when a note shows them.
 - **An index of the vault.** The server keeps the list of notes, links and aliases, so the phone doesn't have to go through the whole folder. Wikilinks, embeds, recent notes, the folder tree and filename search come from it.
 - **Ticks written back.** Ticking a task in the app changes that line in the note on disk, atomically, and refuses if the note changed in between.
-- **Home and favourites shared by every phone.** They're kept in the vault, in `.mdvju/state.json`.
+- **Home and favourites shared by every phone.** They're kept in the vault, in `.mdvju/state2.json`.
+- **More than one folder of notes.** Further folders (another vault, a shared work folder) can be served as sources next to the vault; the app then shows them at the top level ([install.md, step 9](docs/install.md#9-note-sources)).
 - **One token per phone.** Each phone pairs with a one-time link or QR code and gets its own token, which you can revoke on its own.
 
 ## What it isn't
@@ -42,6 +45,8 @@ docker compose up -d
 ```
 
 `docker compose` runs the published image, `ghcr.io/ynvrs-eu/mdvju-server` (amd64 and arm64), on `127.0.0.1:3099`, for a reverse proxy in front of it.
+
+Prefer a browser to scripts? With `ADMIN_UI=on` in `.env`, an [admin page](docs/install.md#10-the-admin-page) at `/admin` pairs phones, manages devices and note sources, and changes the settings.
 
 Updating: [docs/upgrade.md](docs/upgrade.md). What changed: [CHANGELOG.md](CHANGELOG.md).
 

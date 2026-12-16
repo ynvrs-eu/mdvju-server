@@ -2,14 +2,12 @@ import express, { NextFunction, Request, Response } from "express";
 import cors from "cors";
 import { createHash, createHmac, timingSafeEqual } from "crypto";
 import * as fs from "fs";
-import type { AddressInfo } from "net";
-import * as path from "path";
 import { pipeline } from "stream";
-import { sweepStaleTempFiles } from "./atomic-write";
-import { migrateViewerStateDir } from "./viewer-state";
-import { cleanDeviceName, InvalidPairingCode, openRegistry, parseDemoPairing, type DemoPairing, type Device } from "./devices";
+import { cleanDeviceName, InvalidPairingCode, openRegistry, type DemoPairing, type Device, type DeviceRegistry } from "./devices";
 import type { IndexSnapshot, VaultIndex } from "./vault-index";
-import { createSourcesIndex, folderSources, openSources, type Source } from "./sources";
+import { createSourcesIndex, openSources, vaultOnly, type Source, type Sources } from "./sources";
+import { SOURCE_TYPES } from "./source-types";
+import { expressTrustProxy, hasEntries } from "./config";
 import { createAttachmentInfo } from "./attachment-info";
 import {
   API_VERSION,
@@ -26,6 +24,8 @@ import {
   type ResolveEmbedResponse,
   type ResolveResponse,
   type SearchResponse,
+  type SourceInfo,
+  type SourcesResponse,
   type StatusResponse,
 } from "../shared/api-types";
 import { buildPairLink } from "../shared/pair-link";
@@ -46,6 +46,7 @@ import {
   resolveFreshIfUnsure,
   resolveMarkdownEmbed,
   resolveWikilink,
+  wikilinkNamesExactly,
   wikilinkPathMatched,
 } from "../shared/wikilink";
 
@@ -76,8 +77,15 @@ export function deriveAttachmentKey(authToken: string): string {
 
 export interface AppConfig {
   vaultRoot: string;
-  /** The note sources served beside the vault, each as a top-level folder (src/sources.ts; SOURCES_DIR). None by default. */
-  extraSources?: Source[];
+  /**
+   * Every source served, in order, the VAULT_ROOT one (primary) among them
+   * (src/sources.ts; config.ts resolveConfig). Unset: the vault alone.
+   */
+  sources?: Source[];
+  /** Each configured source's 1.2 name with its id (config.ts legacyNames). Unset: each served source's id is its 1.2 name. */
+  legacyNames?: Record<string, string>;
+  /** Where the unscoped resolve logs an ambiguous link (tests: collected). */
+  log?: (line: string) => void;
   /**
    * The shared token. While it's set, it's accepted as a
    * Bearer token next to the device tokens, and its attachment key as
@@ -106,6 +114,20 @@ export interface AppConfig {
    * DEMO_PAIRING_EXPIRES); null or unset everywhere else.
    */
   demoPairing?: DemoPairing | null;
+  /**
+   * The device registry and the /pair rate limiter, when they must outlive
+   * this app: the running server rebuilds the app on every settings change
+   * (runtime.ts), and keeps the in-memory last-seen times and wrong-code
+   * counts across that. Made here when not given (tests).
+   */
+  devices?: DeviceRegistry;
+  pairLimiter?: PairLimiter;
+  /**
+   * The running server sets it: no pairing code without PUBLIC_URL, since
+   * the request's own Host and scheme are a client's to choose (and http
+   * behind a proxy). Off (tests), the link names the URL the request came in on.
+   */
+  requirePublicUrl?: boolean;
   /** Age at which a vault index snapshot gets rebuilt in the background (vault-index.ts); 0 = walk on every call, for tests that edit the vault. */
   indexTtlMs?: number;
 }
@@ -114,15 +136,15 @@ export interface AppConfig {
 type Principal = { kind: "device"; device: Device } | { kind: "shared" };
 
 const PAIR_FAILURES_MAX = 10;
-/** How long a stopping server waits for responses in flight (docker stop waits 10 s). */
-const SHUTDOWN_GRACE_MS = 5_000;
 const PAIR_FAILURE_WINDOW_MS = 60 * 60_000;
 
 /**
  * Wrong pairing codes per client IP (10 an hour, then
  * 429). In memory: a restart forgets it, which is fine at 128 bits a code.
  */
-function createPairLimiter() {
+export type PairLimiter = ReturnType<typeof createPairLimiter>;
+
+export function createPairLimiter() {
   const failures = new Map<string, number[]>();
   const recent = (ip: string): number[] => {
     const now = Date.now();
@@ -153,9 +175,13 @@ class Forbidden extends Error {}
 
 class NotFound extends Error {}
 
+/** The request is fine, but the server isn't set up for it (no PUBLIC_URL for a pairing link). */
+class Conflict extends Error {}
+
 const STATUS_FOR: Record<VaultErrorKind, number> = {
   "invalid-path": 400,
   "not-found": 404,
+  "read-only": 403,
   conflict: 409,
   "too-large": 413,
   io: 500,
@@ -196,37 +222,26 @@ function lookUp(index: VaultIndex, find: (snapshot: IndexSnapshot) => string | n
   return resolveFreshIfUnsure(find, matched, () => index.get(), () => index.fresh().catch(() => null));
 }
 
-/** Whether a folder has any entries; false if it can't be read. */
-function hasEntries(dir: string): boolean {
-  try {
-    return fs.readdirSync(dir).length > 0;
-  } catch {
-    return false;
-  }
-}
-
-/** Whether `p` is `dir` or inside it, by real paths; false if either can't be resolved. */
-function isWithin(p: string, dir: string): boolean {
-  try {
-    const rel = path.relative(fs.realpathSync(dir), fs.realpathSync(p));
-    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-  } catch {
-    return false;
-  }
+/** A lookup scoped to one source: its index, the note's path in it, and how its paths are named in the API. */
+interface Where {
+  index: VaultIndex;
+  note: string | undefined;
+  toPath: (rel: string) => string;
 }
 
 export function createApp(config: AppConfig) {
   const app = express();
-  const sources = openSources(config.vaultRoot, config.extraSources);
-  const vault = openVault(sources);
+  const sources = config.sources === undefined ? vaultOnly(config.vaultRoot) : openSources(config.sources);
+  const log = config.log ?? console.log;
+  const vault = openVault(sources, config.legacyNames);
   const index = createSourcesIndex(sources, config.indexTtlMs);
   const attachments = createAttachmentInfo(vault);
   const sharedToken = config.authToken ?? "";
   const sharedAttachmentKey = deriveAttachmentKey(sharedToken);
-  const devices = openRegistry(config.secretsDir);
+  const devices = config.devices ?? openRegistry(config.secretsDir);
   devices.ensureServerSecret();
-  const pairLimiter = createPairLimiter();
-  if (config.trustProxy) app.set("trust proxy", config.trustProxy);
+  const pairLimiter = config.pairLimiter ?? createPairLimiter();
+  if (config.trustProxy) app.set("trust proxy", expressTrustProxy(config.trustProxy));
 
   const principal = (res: Response): Principal => res.locals.principal as Principal;
   /**
@@ -308,7 +323,7 @@ export function createApp(config: AppConfig) {
   // for a source that had entries when the server started: a source added
   // as a new, empty folder isn't a stale mount, and a 503 for it would have
   // the watchdog restart the server every few minutes for good.
-  const emptyIsStale = new Set(sources.all.filter((s) => s.name === "" || hasEntries(s.root)));
+  const emptyIsStale = new Set(sources.all.filter((s) => s.primary || hasEntries(s.root)));
   app.get("/health", asyncRoute(async (_req: Request, res: Response) => {
     const healthy = await Promise.all(
       sources.all.map((s) =>
@@ -375,6 +390,7 @@ export function createApp(config: AppConfig) {
   // token may not: it isn't a device that could be revoked afterwards.
   app.post("/pairing-codes", asyncRoute(async (req: Request, res: Response) => {
     const device = requireDevice(res);
+    if (config.requirePublicUrl && !config.publicUrl) throw new Conflict("PUBLIC_URL is not set on the server: it goes into pairing links");
     const name = cleanDeviceName(req.body?.name) || null;
     const { code, expiresAt } = await devices.createPairingCode(name, device.id);
     const backend = (config.publicUrl || `${req.protocol}://${req.get("host")}`).replace(/\/+$/, "");
@@ -547,33 +563,119 @@ export function createApp(config: AppConfig) {
     res.status(200).json(page);
   }));
 
+  // The sources, in order, for the app's top level and their info sheet.
+  // Counts come from each source's index snapshot. The admin page shows
+  // the same (app.locals.sourceInfos, runtime.ts).
+  const sourceInfos = (): Promise<SourceInfo[]> =>
+    Promise.all(
+      sources.all.map(async (s) => {
+        const { notes } = await index.of(s).get();
+        return {
+          id: s.id,
+          name: s.name,
+          type: s.type,
+          typeLabel: SOURCE_TYPES[s.type]?.label ?? s.type,
+          readOnly: s.readOnly,
+          location: s.describe().location,
+          noteCount: notes.length,
+          lastChangeMs: notes.reduce<number | null>((newest, n) => (newest === null || n.mtimeMs > newest ? n.mtimeMs : newest), null),
+        };
+      }),
+    );
+  app.locals.sourceInfos = sourceInfos;
+  app.get("/sources", asyncRoute(async (_req: Request, res: Response) => {
+    res.status(200).json({ sources: await sourceInfos(), prefixed: sources.prefixed, primary: sources.primary.id } satisfies SourcesResponse);
+  }));
+
   /**
-   * Where a link in the note `note` (an API path) is looked up: that
+   * Where a link is looked up. In the note `note` (an API path): that
    * note's own source, with source-relative paths, so a link never leaves
-   * its source (sources are separate, as Obsidian's vaults are). Without a
-   * note, or one the path rules refuse, every source with API paths: what
-   * an older app and an incoming link get, as before there were sources.
-   * With no extra sources the two are the same.
+   * its source (sources are separate, as Obsidian's vaults are). Else in
+   * the source `source` names (an incoming link that says which source it
+   * is for). Else, or for a note the path rules refuse or a source not
+   * served here, unscoped (`where: null`, `unscoped`).
    */
-  function scope(note: string | undefined): { index: VaultIndex; note: string | undefined; toPath: (rel: string) => string } {
+  function scope(note: string | undefined, sourceId: string | undefined): { where: Where | null; sourceMatched?: false } {
     const located = note === undefined ? null : sources.locate(note);
-    if (located === null) return { index, note, toPath: (p) => p };
-    return { index: index.of(located.source), note: located.rel, toPath: (p) => sources.toPath(located.source, p) };
+    if (located !== null) return { where: { index: index.of(located.source), note: located.rel, toPath: (p) => sources.toPath(located.source, p) } };
+    if (sourceId === undefined) return { where: null };
+    const source = sources.byId(sourceId);
+    // An unknown source is a hint, not a refusal: a link shared from
+    // another device names that device's source.
+    if (source === undefined) return { where: null, sourceMatched: false };
+    return { where: { index: index.of(source), note: undefined, toPath: (p) => sources.toPath(source, p) } };
+  }
+
+  /**
+   * A link with no source to look in (an older app, an incoming link, a
+   * link made before sources existed). One source: that source, as before
+   * there were sources. Two or more, in this order:
+   *
+   * 1. A link whose first segment is a source id is tried both ways: the
+   *    whole link as a note of the primary source (a link made while that
+   *    was a folder of the vault) and the rest in that source (a link from
+   *    when it was a 1.2 source). One exact hit wins; two go to the
+   *    primary, since links mostly predate sources, and are logged.
+   * 2. Otherwise, or with neither exact: each source, the primary first,
+   *    then in order; the first answer that names the link exactly.
+   * 3. With none exact, the first answer at all.
+   */
+  async function unscoped(link: string, lookup: (l: string) => { find: (s: IndexSnapshot) => string | null; matched: (p: string) => boolean; exact: (p: string) => boolean }): Promise<string | null> {
+    if (!sources.prefixed) {
+      const { find, matched } = lookup(link);
+      return lookUp(index, find, matched);
+    }
+    const inSource = async (source: Source, l: string): Promise<{ source: Source; path: string } | null> => {
+      const { find, matched } = lookup(l);
+      const found = await lookUp(index.of(source), find, matched);
+      return found === null ? null : { source, path: found };
+    };
+    const { exact } = lookup(link);
+    const at = (hit: { source: Source; path: string }) => sources.toPath(hit.source, hit.path);
+
+    const target = link.trimStart();
+    const first = target.split("/", 1)[0];
+    const named = target.includes("/") ? sources.byId(first) : undefined;
+    if (named !== undefined) {
+      const [whole, rest] = await Promise.all([inSource(sources.primary, link), inSource(named, target.slice(first.length + 1))]);
+      // Exact as the link names it: the source's note as its 1.2 path, "<id>/<path>".
+      const a = whole !== null && exact(whole.path) ? whole : null;
+      const b = rest !== null && exact(`${named.id}/${rest.path}`) ? rest : null;
+      if (a !== null && b !== null && at(a) !== at(b)) log(`resolve: "${link}" names a note in "${sources.primary.id}" and one in "${named.id}"; the one in "${sources.primary.id}" is used`);
+      const hit = a ?? b;
+      if (hit !== null) return at(hit);
+    }
+
+    let fallback: { source: Source; path: string } | null = null;
+    for (const source of [sources.primary, ...sources.all.filter((s) => s !== sources.primary)]) {
+      const hit = await inSource(source, link);
+      if (hit === null) continue;
+      if (exact(hit.path)) return at(hit);
+      fallback ??= hit;
+    }
+    return fallback === null ? null : at(fallback);
   }
 
   const optionalString = (value: unknown, what: string) => (value === undefined ? undefined : requiredString(value, what));
 
   // `note`, optional: the path of the note the link is in, which scopes the
-  // lookup to that note's source (scope).
+  // lookup to that note's source. `source`, optional: the id of the source
+  // an incoming link is for (scope).
   app.get(
     "/resolve",
     asyncRoute(async (req: Request, res: Response) => {
       const link = requiredString(req.query.link, "query param: link");
-      const where = scope(optionalString(req.query.note, "query param: note"));
+      const { where, sourceMatched } = scope(optionalString(req.query.note, "query param: note"), optionalString(req.query.source, "query param: source"));
       // A miss, or a path link answered by another note of the same name, is
       // checked again on a fresh index (lookUp): the note may be new.
-      const resolved = await lookUp(where.index, (s) => resolveWikilink(link, s), (p) => wikilinkPathMatched(link, p));
-      res.status(200).json({ path: resolved === null ? null : where.toPath(resolved) } satisfies ResolveResponse);
+      const lookup = (l: string) => ({ find: (s: IndexSnapshot) => resolveWikilink(l, s), matched: (p: string) => wikilinkPathMatched(l, p), exact: (p: string) => wikilinkNamesExactly(l, p) });
+      let resolved: string | null;
+      if (where === null) resolved = await unscoped(link, lookup);
+      else {
+        const found = await lookUp(where.index, lookup(link).find, lookup(link).matched);
+        resolved = found === null ? null : where.toPath(found);
+      }
+      res.status(200).json({ path: resolved, ...(sourceMatched === false ? { sourceMatched } : {}) } satisfies ResolveResponse);
     }),
   );
 
@@ -588,21 +690,31 @@ export function createApp(config: AppConfig) {
       const link = requiredString(req.query.link, "query param: link");
       // With `from` (the note's path), `link` is a Markdown image's target,
       // resolved relative to that note, in that note's source. Otherwise
-      // it's an ![[embed]], scoped by the optional `note` (scope).
+      // it's an ![[embed]], scoped by the optional `note` or `source` (scope).
       const fromParam = optionalString(req.query.from, "query param: from");
       const markdown = fromParam !== undefined;
-      const where = scope(markdown ? fromParam : optionalString(req.query.note, "query param: note"));
-      const from = where.note ?? "";
-      const find = (s: IndexSnapshot) => (markdown ? resolveMarkdownEmbed(link, from, s) : resolveEmbed(link, s));
+      const noteParam = markdown ? fromParam : optionalString(req.query.note, "query param: note");
+      const { where, sourceMatched } = scope(noteParam, optionalString(req.query.source, "query param: source"));
+      // A note the path rules refuse is still the `from` an unscoped lookup gets, as before there were sources.
+      const from = where === null ? (noteParam ?? "") : (where.note ?? "");
       // A miss, or a path answered by another file of the same name, is
       // checked again on a fresh index (lookUp): the file may be new.
-      const matched = (p: string) => (markdown ? markdownEmbedPathMatched(link, from, p) : embedPathMatched(link, p));
-      const found = await lookUp(where.index, find, matched);
-      const resolved = found === null ? null : where.toPath(found);
-      const body: ResolveEmbedResponse = resolved === null ? { path: null } : { path: resolved, ...(await attachments.info(resolved)) };
+      const lookup = (l: string) => {
+        const matched = (p: string) => (markdown ? markdownEmbedPathMatched(l, from, p) : embedPathMatched(l, p));
+        return { find: (s: IndexSnapshot) => (markdown ? resolveMarkdownEmbed(l, from, s) : resolveEmbed(l, s)), matched, exact: matched };
+      };
+      let resolved: string | null;
+      if (where === null) resolved = await unscoped(link, lookup);
+      else {
+        const found = await lookUp(where.index, lookup(link).find, lookup(link).matched);
+        resolved = found === null ? null : where.toPath(found);
+      }
+      const extra = sourceMatched === false ? { sourceMatched } : {};
+      const body: ResolveEmbedResponse = resolved === null ? { path: null, ...extra } : { path: resolved, ...(await attachments.info(resolved)), ...extra };
       res.status(200).json(body);
     }),
   );
+
 
   // Serves an attachment's raw bytes (images, video, PDF embedded via
   // ![[file]]), unlike /file which always reads+returns as UTF-8 text --
@@ -671,6 +783,8 @@ export function createApp(config: AppConfig) {
       res.status(400).json({ error: err.message } satisfies ErrorResponse);
     } else if (err instanceof Forbidden) {
       res.status(403).json({ error: err.message } satisfies ErrorResponse);
+    } else if (err instanceof Conflict) {
+      res.status(409).json({ error: err.message } satisfies ErrorResponse);
     } else if (err instanceof NotFound) {
       res.status(404).json({ error: err.message } satisfies ErrorResponse);
     } else if (err instanceof VaultError) {
@@ -686,109 +800,5 @@ export function createApp(config: AppConfig) {
 }
 
 // Only start listening when run directly (`npm start` / `ts-node src/server.ts`),
-// not when imported by tests.
-if (require.main === module) {
-  // No default: a default pointing at the live vault meant a bare
-  // `npm run dev` served (and POST /file/checkbox wrote to) the real vault.
-  // docker-compose.yml sets it to the mounted /vault;
-  // `npm run dev:test` sets it to the fixture runtime vault.
-  const vaultRoot = (process.env.VAULT_ROOT ?? "").trim();
-  if (!vaultRoot) {
-    console.error("VAULT_ROOT is not set: point it at the vault to serve (docker-compose.yml sets /vault; for local work use `npm run dev:test`, the fixture vault)");
-    process.exit(1);
-  }
-  const authToken = process.env.AUTH_TOKEN ?? "";
-  const secretsDir = path.resolve(process.env.SECRETS_DIR ?? "secrets");
-  const port = Number(process.env.PORT ?? 3000);
-
-  // The demo server's reusable pairing code. Off unless
-  // both variables are set; set but invalid stops the server, like
-  // PUBLIC_URL. Never logged: the messages don't contain it.
-  let demoPairing: DemoPairing | null;
-  try {
-    demoPairing = parseDemoPairing(process.env);
-  } catch (err) {
-    console.error((err as Error).message);
-    process.exit(1);
-  }
-
-  // Without AUTH_TOKEN only paired devices get in, so the devices file
-  // must exist (scripts/pair-device.sh creates it): with neither, nobody
-  // could use the backend. The demo server's code pairs without it (its
-  // first pairing creates the file).
-  const devicesFile = path.join(secretsDir, "devices.json");
-  if (!authToken && !demoPairing && !fs.existsSync(devicesFile)) {
-    console.error(`Neither AUTH_TOKEN nor ${devicesFile}: pair a device first (scripts/pair-device.sh creates the file), or set AUTH_TOKEN`);
-    process.exit(1);
-  }
-  // Pairing links name this backend. Without PUBLIC_URL they'd take the
-  // request's Host header and scheme, which a client controls and which is
-  // http behind a proxy, so it's required, as the CLI does.
-  const publicUrl = (process.env.PUBLIC_URL ?? "").trim();
-  if (!/^https?:\/\/[^/?#@\s]+(\/[^?#\s]*)?$/.test(publicUrl)) {
-    console.error("PUBLIC_URL must be the backend's URL as the app reaches it (e.g. https://viewer.example.com): it goes into pairing links");
-    process.exit(1);
-  }
-
-  // A failed move is logged, not fatal: a server that exits here would
-  // crash-loop, and the vault itself is still readable.
-  try {
-    const moved = migrateViewerStateDir(vaultRoot);
-    // Both folders at once means the old one came back (a rollback, or a
-    // device syncing it back): worth a warning.
-    if (moved) (moved.includes(" both ") ? console.warn : console.log)(moved);
-  } catch (err) {
-    console.error(`viewer state: could not move the state folder to .mdvju/: ${(err as Error).message}`);
-  }
-
-  // Every folder under SOURCES_DIR is a note source beside the vault
-  // (src/sources.ts). Read once, here.
-  const sourcesDir = (process.env.SOURCES_DIR ?? "").trim() || undefined;
-  const extraSources = folderSources(sourcesDir);
-  // A mount that appears after startup (a slow NFS share) is missed until
-  // the next restart: say so rather than nothing.
-  if (sourcesDir && extraSources.length === 0) console.log(`sources: no sources found in ${sourcesDir}`);
-  if (sourcesDir && isWithin(sourcesDir, vaultRoot)) {
-    console.warn(`sources: SOURCES_DIR ${sourcesDir} is inside the vault ${vaultRoot}: its notes are indexed twice`);
-  }
-  if (extraSources.length > 0) {
-    console.log(`sources: default=${vaultRoot}, ${extraSources.map((s) => `${s.name}=${s.root}`).join(", ")}`);
-    for (const s of extraSources) {
-      if (fs.existsSync(path.join(vaultRoot, s.name))) console.warn(`sources: the vault's own top-level "${s.name}" is hidden behind the source ${s.root}`);
-      if (isWithin(s.root, vaultRoot) || isWithin(vaultRoot, s.root)) {
-        console.warn(`sources: the source ${s.root} and the vault ${vaultRoot} overlap: notes in both are indexed twice`);
-      }
-      if (!hasEntries(s.root)) console.warn(`sources: the source ${s.root} is empty: the health check ignores it being empty until the server restarts with entries in it`);
-    }
-  }
-
-  // Checkbox writes can happen in any source, so a crash can leave a temp file in any of them.
-  for (const root of [vaultRoot, ...extraSources.map((s) => s.root)]) {
-    const swept = sweepStaleTempFiles(root);
-    if (swept.length > 0) console.log(`removed ${swept.length} stale temp file(s): ${swept.join(", ")}`);
-  }
-
-  const corsOrigin = (process.env.CORS_ORIGIN ?? "").trim() || undefined;
-  const app = createApp({ vaultRoot, extraSources, authToken, secretsDir, publicUrl, trustProxy: process.env.TRUST_PROXY, corsOrigin, demoPairing });
-  const server = app.listen(port, () => {
-    console.log(`mdvju backend listening on :${(server.address() as AddressInfo).port}, vault=${vaultRoot}`);
-    console.log(`auth: device tokens (${devicesFile})${authToken ? " and the shared AUTH_TOKEN (transition)" : " only"}`);
-    if (demoPairing) {
-      const until = new Date(demoPairing.expiresAt).toISOString();
-      const state = Date.now() < demoPairing.expiresAt ? `on until ${until}` : `expired at ${until}, refused`;
-      console.log(`demo pairing code: ${state}, at most ${demoPairing.maxDevices} demo devices`);
-    }
-  });
-  // Node as PID 1 (a container without init) ignores SIGTERM, so `docker
-  // stop` waited 10 s and killed it. Now: no new
-  // connections, the responses in flight finish (Node closes idle
-  // keep-alive connections itself), then exit; after SHUTDOWN_GRACE_MS
-  // exit anyway, within docker's 10 s. Writes are a temp
-  // file renamed into place, so even that loses nothing. A second signal
-  // kills at once (`once`).
-  const shutdown = () => {
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), SHUTDOWN_GRACE_MS).unref();
-  };
-  for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, shutdown);
-}
+// not when imported by tests. The startup itself is in runtime.ts.
+if (require.main === module) void import("./runtime").then((m) => m.main());

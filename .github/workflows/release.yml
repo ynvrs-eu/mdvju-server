@@ -20,6 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        # The whole history, for the tag v1.2.0: test/state2.test.ts runs
+        # that release's server on a vault this one has used.
+        with:
+          fetch-depth: 0
 
       # The same checks as CI: never publish an image the tests fail on.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -29,6 +33,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck && npm run typecheck:test
       - run: npm test
+      - run: npx playwright install --with-deps chromium firefox webkit
+      - run: npm run test:browser
 
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -48,6 +54,9 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
+          # No logo label: the OCI spec defines none, and GHCR shows only
+          # source, description and licenses (its package page shows the
+          # owner's avatar, never a per-package logo).
           labels: |
             org.opencontainers.image.title=mdvju-server
             org.opencontainers.image.description=The server for the mdvju iPhone app: serves a Markdown vault from your own machine

@@ -13,6 +13,9 @@
  *   devices-cli demo-link        the demo server's reusable pairing link,
  *                                from DEMO_PAIRING_CODE and DEMO_PAIRING_EXPIRES; prints
  *                                the link, then its expiry on stderr
+ *   devices-cli admin-password   sets the admin UI's password to the first
+ *                                line of stdin (scripts/admin-password.sh);
+ *                                signs out every admin session
  *
  * Env: SECRETS_DIR (default ./secrets), PUBLIC_URL (the backend's URL as
  * the app reaches it; needed by pair and rotate, it goes into the link).
@@ -25,6 +28,19 @@ import * as path from "path";
 import qrcode from "qrcode-generator";
 import { openRegistry, parseDemoPairing, type DeviceRegistry } from "./devices";
 import { buildPairLink } from "../shared/pair-link";
+import { openAdminStore } from "./admin/admin-store";
+import { hashPassword, passwordProblem } from "./admin/password";
+
+/** All of stdin, as text. */
+function readStdin(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let text = "";
+    process.stdin.setEncoding("utf-8");
+    process.stdin.on("data", (d: string) => (text += d));
+    process.stdin.on("end", () => resolve(text));
+    process.stdin.on("error", reject);
+  });
+}
 
 function die(message: string): never {
   console.error(`devices-cli: ${message}`);
@@ -69,6 +85,17 @@ async function main(args: string[]): Promise<void> {
     if (Date.now() >= demo.expiresAt) die(`the demo pairing code expired at ${until}`);
     console.log(buildPairLink({ code: demo.code, backend, name: null }));
     console.error(`expires ${until}`);
+    return;
+  }
+
+  if (command === "admin-password") {
+    // From stdin, never the command line (shell history, ps).
+    const password = (await readStdin()).split(/\r?\n/, 1)[0] ?? "";
+    const problem = passwordProblem(password);
+    if (problem) die(problem);
+    const store = openAdminStore(path.resolve(process.env.SECRETS_DIR ?? "secrets"));
+    await store.set(await hashPassword(password));
+    console.log(`admin password set in ${store.file}; every admin session is signed out`);
     return;
   }
 
@@ -125,7 +152,7 @@ async function main(args: string[]): Promise<void> {
       return;
     }
     default:
-      die("usage: devices-cli pair <name> | list | revoke <id> | rotate <id> | qr <text> | demo-link");
+      die("usage: devices-cli pair <name> | list | revoke <id> | rotate <id> | qr <text> | demo-link | admin-password");
   }
 }
 

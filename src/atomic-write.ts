@@ -47,7 +47,16 @@ export class GroupError extends Error {
   }
 }
 
-export function writeFileAtomic(target: string, content: string, unchangedSince?: fs.Stats): void {
+/**
+ * `mode`, for the files in the secrets folder: the temp file is created
+ * with it (never world-readable, not even for a moment) and the target
+ * ends up with exactly it, instead of keeping the target's mode and group.
+ */
+export interface WriteOptions {
+  mode?: number;
+}
+
+export function writeFileAtomic(target: string, content: string, unchangedSince?: fs.Stats, options: WriteOptions = {}): void {
   let st: fs.Stats | undefined;
   try {
     st = fs.statSync(target);
@@ -59,14 +68,16 @@ export function writeFileAtomic(target: string, content: string, unchangedSince?
   try {
     // fsync before the rename, so a crash right after it can't leave the
     // note renamed but empty.
-    const fd = fs.openSync(tmp, "w");
+    const fd = fs.openSync(tmp, "w", options.mode ?? 0o666);
     try {
       fs.writeFileSync(fd, content, "utf-8");
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
-    if (st) {
+    if (options.mode !== undefined) {
+      fs.chmodSync(tmp, options.mode);
+    } else if (st) {
       try {
         fs.chownSync(tmp, -1, st.gid);
       } catch {
