@@ -2,7 +2,7 @@
 
 What changed in each release of the mdvju server. Upgrading: see [docs/upgrade.md](docs/upgrade.md).
 
-## 1.3.0 (unreleased)
+## 1.3.0 (2026-12-16)
 
 ### Added
 
