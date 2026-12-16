@@ -13,7 +13,7 @@ Include what you found, how to reproduce it (a request, a vault layout, a script
 In scope:
 
 - The admin page (`/admin`, with `ADMIN_UI=on`): its setup code, password, sessions, CSRF and rate limits, and anything it lets a signed-out visitor do.
-- The server in this repository: authentication, pairing and device tokens, path handling (reading or writing outside the vault, dot-folders, symlinks), the write path (ticks, home and favourites), denial of service from a single client.
+- The server in this repository: authentication, pairing and device tokens, path handling (reading or writing outside the vault, dot-folders, symlinks), the write path (ticks, home and favourites), and denial-of-service bugs: one client crashing the server or exhausting it with a crafted request or note. Find and test these on your own server.
 - The Docker image and the example `docker-compose.yml`.
 - The scripts in `scripts/`.
 
@@ -24,6 +24,7 @@ Known limits, by design:
 Not in scope:
 
 - Your reverse proxy, TLS setup or host.
+- Attacking servers we run (mdvju.app, demo.mdvju.app) with floods or load tests.
 - A vault or source you've chosen to serve: the server shows paired devices everything in it except dot-folders. That includes `GET /sources`, which gives every paired device each source's name and id, where it comes from (as the admin described it, never a path on the server), its note count and the time a note in it last changed.
 - The mdvju iPhone app itself: report app issues to the same address, but they're tracked separately.
 
