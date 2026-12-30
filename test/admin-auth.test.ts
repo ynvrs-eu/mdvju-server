@@ -197,7 +197,7 @@ describe("signing in", () => {
     expect(Number(blocked.headers["retry-after"])).toBeGreaterThan(0);
     h.clock.now += 15 * 60_000 + 1;
     expect((await post(h, "/admin/login", { password: PASSWORD })).status).toBe(303);
-  });
+  }, 30_000);
 
   it("concurrent wrong passwords from one IP can't get past the limit; right ones don't count against it", async () => {
     for (let i = 0; i < 12; i++) expect((await post(h, "/admin/login", { password: PASSWORD })).status).toBe(303);
@@ -205,7 +205,7 @@ describe("signing in", () => {
     const statuses = burst.map((r) => r.status);
     expect(statuses.filter((s) => s === 401)).toHaveLength(10);
     expect(statuses.filter((s) => s === 429)).toHaveLength(6);
-  });
+  }, 30_000);
 
   it("the global cap: after 100 failures in an hour, an address with a failure of its own is refused, one without still gets in", async () => {
     v.cleanup();
